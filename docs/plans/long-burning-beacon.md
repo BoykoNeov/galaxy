@@ -79,8 +79,12 @@ Ordered by value-per-effort; all compatible with the landed M7 contracts.
    (plan `tinted-octree-lanterns`): adaptive octree cut replaces the 8³
    binning (`REFINE_TOL` frozen at `1e-2`, K ≈ 18–24 lights/frame), and
    `[look.gas] scatter_tint` tints the scattered radiance (gasrich ships
-   `[0.6, 0.8, 1.3]`); neutral tint is bit-identical. Remaining named
-   deferral: DDA/hierarchical bake.
+   `[0.6, 0.8, 1.3]`); neutral tint is bit-identical. DDA/hierarchical bake —
+   DONE (plan `hollow-lantern-stride`): empty-space skipping over an occupancy
+   pyramid, **bit-identical** to the brute bake (a skipped sample adds
+   κ·0·ds = 0, a float no-op, so the gate is `assert_eq`), ±1 dilation is the
+   correctness argument and the mip pyramid is pure perf (2.1× → 8.3×);
+   `[look.gas].shadow_bake = "dda"` opt-in, which `gasrich` ships.
 2. **Camera / cinematics** — more rigs, orbit paths, presets. Orthogonal to
    everything; cheap filler between larger sessions.
 3. **HDR video encode** — long-standing deferral; EXR chain is ready for it.
@@ -89,9 +93,19 @@ Ordered by value-per-effort; all compatible with the landed M7 contracts.
    contract's second consumer and a good format-stability test.
 5. **Half-res gas march + upsample** — perf-gated only; do not build ahead
    of measured raymarch pain.
-6. **Temperature-dependent gas color** — *blocked on the energy equation*
-   (Phase 3); listed here so nobody attempts it against isothermal gas,
-   where it is meaningless.
+6. **Temperature-dependent gas color** — **DONE** (series
+   `incandescent-nebular-veil.md`, H1–H5), unblocked by the energy equation.
+   Renderprep deposits the internal-energy moment `N = Σ mⱼuⱼW` co-registered
+   with ρ off ONE shared adaptive-h solve (`deposit_gas_with_temperature`); the
+   CPU march and its WGSL mirror compute `ū = N/max(ρ, 1e-20)` and lerp a fixed
+   cold→hot band (a temporally-constant uniform — a per-frame data max would
+   flicker). `[look.gas.temperature]` is the scenario knob; absent ⇒ flat-tint,
+   bit-identical, and the moment grids are never deposited. The showpiece is the
+   `gasrich-adiabatic` preset (γ=5/3), which is EOS-conditional in practice:
+   isothermal gas renders a correct flat tint. Deferred: `j = j(T)` emissivity
+   coupling, multi-stop physical color curves, frame-data v3 (item 4).
+   **Open:** the 2026-07-14 full-res look-dev picks were never baked back into
+   the preset — see that plan's Status section.
 
 Standing rejection that shapes all of these: **no camera-dependent quantity
 at prep time** (the D9/Doppler-hue rule). Any visual feature must compute
@@ -115,15 +129,33 @@ Two independent chains; interleave with Phase 2 as appetite dictates.
    later visual session — needs a frame-data payload decision). Deferred:
    GPU adiabatic, grad-h `f_i` terms, Balsara switch.
 3. **Radiative cooling/heating.**
-4. **Star formation + feedback** — gas→collisionless conversion via the
-   `Species` column; gas progenitor tags 4/5 were reserved for this.
-   Retires the M6e density→blue proxy and lifts the Q_gas ≥ 1 fail-loud
-   gate (fragmentation becomes physical).
+4. **Star formation** — **DONE** (series `natal-ember-forge.md`, S1–S6, plus a
+   smooth-interp follow-up). Dense converging gas converts to collisionless
+   stars via the `Species` column with a `formation_time` column (snapshot v4),
+   age-tinted at prep time; `[physics.star_formation]` + `[look.age]` are the
+   scenario knobs and `gasrich-sf` is the shipped preset. The follow-up made SF
+   compatible with the M6c Hermite subframe interp — an in-place conversion
+   changes the splat count, which fixed-length interp cannot pair, so SF movies
+   prep as `GasSplats::Hidden` (full-N, gas at zero brightness) and a newborn
+   fades in for free. **Still open here: FEEDBACK** (the half this item
+   originally bundled), and with it the two consequences this line predicted —
+   the M6e density→blue proxy and the fail-loud `Q_gas ≥ 1` IC gate are both
+   still in force, because conversion alone doesn't make fragmentation
+   physical.
 5. Accuracy riders, any time after M7b: grad-h terms, Balsara switch,
    individual/adaptive timesteps. GLOBAL block-adaptive dt is **DONE**
    (series `courant-quickening-cadence.md`, A1–A5) and E4 fed it the
-   per-particle adiabatic CFL; INDIVIDUAL (per-particle block) timesteps
-   remain the deferred follow-up. grad-h + Balsara still open.
+   per-particle adiabatic CFL. INDIVIDUAL (per-particle power-of-two rung)
+   timesteps are now **DONE** too (series `laddered-ember-cadence.md`,
+   I1–I8 + I-grav): `[sim.individual]` is a layered toggle
+   (`fixed-dt | hydro-only | hydro+gravity`), and **hydro-only is the shipped
+   mode at 1.71× full-res**. hydro+gravity stays a droppable toggle, NOT the
+   default: caching the tree across a block floods the finest rungs at full
+   res (measured on both code paths; the QUICK 2.55× win is a QUICK-only
+   artifact). The staleness-vs-chaos root cause is investigated and
+   **unresolved** — the instantaneous force-injection controls are
+   structurally confounded — which does not affect what ships. grad-h +
+   Balsara still open.
 
 **Chain B — scale + cosmology** (independent of Chain A):
 1. **TreePM / ParticleMesh solvers** behind `ForceSolver` —
@@ -145,8 +177,17 @@ behind the `validation` feature.
 
 - **h/ρ never stored in `State`** — `accelerations(&State)` is immutable;
   stored per-particle solver outputs go stale (D2's hard argument).
-- **Voxel payload stays ρ-only** — emission/opacity are render uniforms so
-  the look iterates at re-render cost (D8).
+- **Voxel payload carries physical scalar FIELDS; the mapping stays render
+  uniforms (D8, RENEGOTIATED by `incandescent-nebular-veil`).** The payload is
+  ρ *and* the internal-energy moment `N = Σ mⱼuⱼW` (a genuine physics output,
+  like ρ); what stays render-side is the *mapping* of those fields to
+  color / emission / opacity. So a look change — colormap endpoints, the
+  `[u_lo, u_hi]` band, κ, j — still iterates at re-render cost, never re-prep;
+  the rule that moved is "one channel" not "no look at prep time". Test for a
+  future channel: a physical field may be deposited, a look knob may not.
+  The **serialized** frame-data format stays **v2 (ρ only)** — the moment grid
+  rides in memory on the movie path, and the on-disk temperature channel is
+  deferred with the Blender consumer below.
 - **No prep-time camera dependence** — subframe cameras exist only at render
   time (D9; same rule that deferred Doppler hue).
 - **Gas compositing is ordered, never additive-splat** — absorption does not

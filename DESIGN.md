@@ -1664,8 +1664,12 @@ late-time positions — N-body is chaotic).
     `FRAME_VERSION = 2`, `MIN_READ_VERSION = 1` — v1 streams read with no gas
     (byte-level v1 fixture in the tests), stars-only v2 ≡ v1 semantics,
     unknown flag bits / zero-or-overflowing dims / truncation are typed
-    errors. The grid carries ρ ONLY: gas color/emissivity/κ are renderer
-    uniforms, so the look iterates at re-render cost, not re-prep.
+    errors. The **serialized** grid carries ρ ONLY, and still does: gas
+    color/emissivity/κ are renderer uniforms, so the look iterates at
+    re-render cost, not re-prep. (D8 was later renegotiated for the *in-memory*
+    payload — the temperature colormap adds a second co-registered moment grid
+    on the movie path, below — but the on-disk format stays v2; the serialized
+    temperature channel is deferred with the Blender consumer.)
   - **Species routing:** `prepare` drops `Species::Gas` from the splat list by
     default (`gas_splats: GasSplats`, three modes: `Routed` = the default filter;
     `Visible` = the M7d debug "see gas as splats"; `Hidden` = keep gas full-N at
@@ -1754,11 +1758,53 @@ late-time positions — N-body is chaotic).
     a 1080p composite over a 128³ grid + 90k-star prepass is ~16 ms.
   - **Look is renderer-side:** `GasLook { color, emissivity j, opacity κ }`
     (j·ρ emission per unit length, κ·ρ extinction) are uniforms — the look
-    iterates at re-render cost (D8 held). κ = 0 is the emission-only limit
+    iterates at re-render cost (D8 held; the temperature colormap below adds a
+    physical FIELD to the payload but keeps the mapping a uniform, which is
+    exactly the renegotiated form of this rule). κ = 0 is the emission-only limit
     (T ≡ 1 exactly). run_movie deposits per snapshot endpoint (QUICK 64³ /
     full 128³, None for gas-free states) and binds (grid0, grid1, subframe
     u) — grids mix in-shader, nothing gas-related lerps on the CPU. Look
     constants are placeholders until `[look.gas]` (M7f).
+  - **Temperature-driven emission color (landed, incandescent-nebular-veil;
+    D8 renegotiated).** Once the energy equation gave every gas particle an
+    evolved `u`, the emission color could come from the local temperature
+    `T ∝ u` instead of the flat `GasLook.color`. What the voxel payload gains
+    is a physical FIELD, not a look knob: renderprep deposits the
+    internal-energy MOMENT `N = Σ mⱼ·uⱼ·W` as a second `GasGrid`,
+    co-registered with ρ (same dims, bounds, and per-particle `h`) off ONE
+    shared adaptive-h solve — `deposit_gas_with_temperature` returns
+    `(rho, moment)` with `rho` bit-identical to `deposit_gas`. The MAPPING
+    stays a render uniform, so a colormap change still re-renders and never
+    re-preps.
+    - **Deposit the moment, not a pre-divided `ū`.** One channel instead of
+      two; correct under the subframe mix (mix `N₀,N₁` and `ρ₀,ρ₁`
+      independently, *then* divide — mass-weighting stays consistent across
+      the blend, which pre-dividing would break); and the `0/0` in empty
+      cells is harmless because emission is ∝ ρ, so a garbage color there is
+      multiplied by ~0 (guarded `ū = N/max(ρ, 1e-20)` for NaN). Bit-exact
+      parallel ≡ serial holds for `N` by the same `+0.0` scatter-by-plane
+      argument as ρ.
+    - **The band is a temporally-constant uniform, never a per-frame max.**
+      `t = clamp((ū − u_lo)/(u_hi − u_lo), 0, 1)`, then a two-product
+      cold→hot lerp (bit-exact at `t = 0/1`; a degenerate `u_hi ≤ u_lo` maps
+      everything to cold). A data-derived per-frame max would make the color
+      FLICKER as peak temperature drifts. MVP is tint-only — `j` and `κ` stay
+      uniform; `j = j(T)` is a named deferral.
+    - **Off is bit-identical, and free.** The colormap rides on
+      `GasFrame.temperature: Option<TempColor>` (`GasLook` untouched); `None`
+      takes the flat-tint march verbatim, and the movie path then never
+      deposits the moment grids at all. On the GPU the enable flag is
+      `tint.w`, the moment grids bind at `@group(1) @binding(4/5)` in the
+      shared gas layout (rho views double as never-read dummies when off),
+      and the WGSL mirrors `volume::temperature_color` op-for-op under the
+      existing GPU ≡ CPU tolerance.
+    - **EOS-conditional in practice:** meaningful only on adiabatic runs; on
+      isothermal gas it renders a correct flat tint, which is why
+      `[look.gas.temperature]` is NOT rejected on isothermal scenarios.
+      Adiabatic scenarios are CPU + block-adaptive only, enforced loud (the
+      fixed-dt `CflGuard` assumes one global `c_s`; GPU adiabatic is
+      deferred) — a mis-run would otherwise be silently isothermal, i.e. a
+      black temperature render.
   - Gates (18): gas-off ≡ M6g golden for BOTH `gas=None` and an inert grid
     (κ = j = 0); analytic uniform slab — star T = exp(−κρL) (1e-5, ortho +
     perspective + inside-slab + camera-side exactly 1), gas radiance =

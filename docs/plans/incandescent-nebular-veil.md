@@ -139,3 +139,43 @@ Standard project discipline: tests before impl; `todo!()` API surface so tests
 compile (red commit must `cargo build --workspace`); red committed separately
 (`test(...): … [red]`); `./gate.ps1` before each commit; commit + push at end of
 batch (origin: github.com/BoykoNeov/galaxy).
+
+---
+
+## Status (2026-08-10)
+
+**H1–H5 code: all landed and pushed** (2026-07-13/14).
+`fa0d104`/`7c6bb70` H1 · `05a4e56`/`95ea845` H2 · `01f555d`/`66f978f` H3 ·
+`0905397` H4 · `487b7af` temp-demo (H5-B) · `a8af2ab`/`1c5d18b` H5-C1 ·
+`0999d26`/`cf6a7b3` H5-C2 · `9b9d821` H5-C3. The D8 renegotiation is written
+down in `long-burning-beacon.md`; DESIGN.md documents the channel under M7d/M7e.
+
+**The full-res showpiece ran** — 61 snapshots retained at
+`M:\claud_projects\temp\gasrich_adia_full`, look-dev at
+`M:\claud_projects\temp\adia_look_ab` (V1-pure vs V2-veil vs a temp-off control
+at full res in `DECIDE.html`, then center-detail → warm → bluer → yellow →
+blue-arms). Because `simulate_snapshots` reads only physics and never `[look]`,
+every look knob re-renders off those snapshots in minutes — no re-sim.
+
+**OPEN — the look was never baked into `xtask/scenarios/gasrich-adiabatic.toml`.**
+The last look-dev file (`adia_look_ab/v1_warm_dimhalo.toml`) differs from the
+shipped preset on six knobs:
+
+| knob | look-dev | shipped preset |
+|---|---|---|
+| `[look.gas].emissivity` | 60 | 20 |
+| `[look.gas].scattering` | 0 (V1-pure) | 800 |
+| `[look.gas.temperature].cold` | `[0.72, 0.32, 0.06]` amber | `[0.75, 0.13, 0.05]` |
+| `[look.gas.temperature].hot` | `[0.4, 0.65, 1.0]` | `[0.75, 0.82, 1.0]` |
+| `[look.gas.temperature].u_hi` | 0.12 | 0.15 |
+| `[look].palette[0]` | dimmed 0.75× | full |
+| `[look.local_tone].strength` | 3.5 | 2.0 |
+
+The preset still carries the throwaway pre-full-res look. Note `scattering = 0`
+is not a dial but a fork: the validator rejects `anisotropy`/`scatter_tint`/
+`shadows` as dead knobs without scattering, so V1-pure means no veil and no
+shadow volumes. The STAR half of that same session DID ship (`--color
+dispersion` dials, luminous σ_ref mask, blue-arms default) — and the blue-arms
+constants are the look-dev gas colors with the roles SWAPPED, so "stars and gas
+on one temperature scale" was explored and then not taken. Whether to bake is a
+user call, not a bug: the preset's own comment calls the band provisional.

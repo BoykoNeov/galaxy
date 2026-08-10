@@ -208,20 +208,30 @@ allows.
 - **15k, t = 48**: R = 0.22/0.37/0.51 read phase 0.186/0.175/3.131 (≈ 0 folded)
   — flat across radius, i.e. **a bar**, with the outer disk at 0.9–1.4× floor
   (non-detections).
-- **60k, t = 48**: the inner structure sweeps, but barely — Δφ per bin +0.073,
-  +0.094, +0.145, +0.163, totalling 0.475 rad over ΔR = 0.44. That is
-  `R·dφ/dR ≈ 0.44` ⇒ pitch ≈ **66°**: nearly radial, a slightly-swept bar rather
-  than an arm.
-- **120k, t = 48**: detections now run continuously from R = 0.07 to 1.24 at
-  3.6–13.0× floor (at 60k they collapsed to ~2× beyond R = 0.66). The phase runs
-  2.304 → 2.514 → 2.616 across R = 0.22–0.51 (flat: **the bar**), then sweeps
-  2.616 → 1.480 across R = 0.51–1.24 — 1.22 rad over ΔR = 1.02, i.e.
-  `R·dφ/dR ≈ 1.04` ⇒ pitch ≈ **44°**. **A bar with trailing arms off its ends.**
+- **60k, t = 48**: Δφ per bin is +0.073, +0.094, +0.145, +0.163 — same-signed but
+  *tiny*, 0.475 rad over ΔR = 0.44. Do **not** quote this as a 66° spiral pitch:
+  a drift this small over the bar's own radial range is a near-flat phase, i.e.
+  still **the bar**, barely swept. Beyond R = 0.66 the disk collapses to ~2×
+  floor — nothing to measure a pitch on.
+- **120k**: detections run continuously from R = 0.07 to 1.24 at 3.6–13.0× floor.
+  The phase is flat across R = 0.22–0.51 (**the bar**) and sweeps outside it, and
+  the sweep is **predominantly negative across snapshots** — at t = 36 uniformly
+  so (−0.039, −0.483, −0.178, −0.222, −0.546, −0.551, every bin a detection at
+  3.1–11.2× floor). That is a clean trailing sweep of 2.02 rad over ΔR = 0.73:
+  `R·dφ/dR ≈ 1.61` ⇒ pitch ≈ **32°**, squarely in the range real spirals occupy.
+  At t = 48 the sweep is shallower over a wider span (pitch ≈ 44°).
 
-So the winding tightens monotonically with resolution (66° → 44°) while the
-detected structure extends much further out. 44° is still open — flocculent, not
-a tight grand design — but it is a genuine spiral, and it is exactly the SBbc
-morphology the Milky Way has.
+So: **a bar with trailing arms off its ends — the SBbc morphology the Milky Way
+has.** Two honest qualifications, both from the data rather than around it:
+
+- **The pitch varies snapshot to snapshot** (≈32° at t = 36, ≈44° at t = 48, with
+  mixed-sign bins at t = 24). That is the signature of **recurrent transient
+  arms**, the known behaviour of isolated N-body disks — not one steady
+  grand-design pattern. Promising a frozen two-arm spiral would be wrong.
+- **There is no monotone pitch-vs-N trend.** The 60k number was measured on the
+  bar, so "66° → 44° as N rises" is not a supported claim and was removed. What
+  *is* monotone across all four rungs is amplitude, retention, radial extent of
+  detections, and falling σ_R — which is what carries the verdict.
 
 **3. It is a coherent rotating pattern, not structure-shaped noise.** The
 discriminator is phase advance at *fixed* radius between consecutive snapshots: a

@@ -293,12 +293,68 @@ path textually untouched."
 
 Everything below is **contingent on S0**, and S0's result may reorder it.
 
-- **S1 — single-galaxy scenario kind.** Cheap: pure wiring, no new physics.
-  `ModelTable` (`xtask/src/spec.rs:646`) requires both `galaxy1` and `galaxy2`
-  as non-`Option`, which is the only thing hard-wiring scenarios to pairs; the
-  `ExponentialDisk` IC with its swappable `SphericalHalo` already exists. A new
-  kind also needs `[orbit]` to become optional and the two-progenitor palette
-  assumptions relaxed to one galaxy's worth.
+- **S1 — single-galaxy scenario kind. LANDED 2026-08-10** (`kind =
+  "disk-plummer-single"` + the `spiral` preset). It was the predicted pure wiring:
+  the `ExponentialDisk` IC is driven directly (no `DiskCollision`), two progenitors
+  (halo 0, disk 1) instead of four, and no orbit.
+
+  What the wiring actually cost, beyond adding a variant:
+
+  - **`[orbit]` is now `Option`, enforced in BOTH directions.** The model match
+    yields the progenitor count *and* whether the kind has an orbit at all, from
+    one place, so those two facts about a model cannot drift apart. A missing
+    `[orbit]` on an encounter is now an error rather than a silent default — that
+    direction is the one a naive `Option` flip would have lost.
+  - **Per-kind galaxy-key presence.** `[model]` is a strict superset of every
+    kind's keys, so `galaxy` vs `galaxy1`/`galaxy2` is checked per kind (serde
+    cannot express "these two, not that one" on a shared table) — same shape as
+    `RigTable`'s per-kind knob checks.
+  - **`inclination_deg`/`argument_deg` are rejected on the single kind.** They are
+    measured against an orbital plane a single galaxy does not have, so accepting
+    them would silently do nothing; the error names `[rig]` as where view angles
+    live.
+  - **Gas-free in v1, rejected loud.** Gas on ONE disk would silently touch four
+    predicates written against the pair kind (`[look.gas]`-iff-gas, SF-needs-gas,
+    `sound_speed`/`gas_look` gating, and the gas progenitor tag against a 2-entry
+    palette), so it belongs to S3 where it is the subject. **S3 precondition
+    noted:** `renderprep::palette_color` indexes `palette[progenitor % len]` — it
+    wraps rather than panics, so a gas tag (progenitor 4) against a 2-entry palette
+    would silently take the *halo* color. That must be handled explicitly, not
+    discovered visually.
+
+  The `spiral` preset carries S0's 120k GO configuration verbatim (40k disk + 80k
+  halo, disk 0.4 against a unit halo, Q₀ = 1.2, ε = 0.02, 2400 steps = 6 rotations
+  at ~400 steps/rotation), with S0's 15k rung as the QUICK preview. Its gates are
+  **relational, not literal**: steps-per-rotation is computed from the disk's own
+  orbital period, so the cadence S0 measured as converged still binds if someone
+  re-derives `dt`.
+
+  **Discharged end-to-end by a QUICK confirm render**
+  (`M:\claud_projects\temp\s1_spiral_quick`, 61 snapshots → 481 frames): no parse
+  test can show that the two-progenitor palette assumptions really are relaxed, and
+  the pipeline runs the whole way through with no orbit and a 2-entry palette.
+  `arm-strength` on those same snapshots reproduces S0's 15k rung — A₂ peaking at
+  **5.3×** the shot-noise floor (S0: 6.4×), 3.5× late-run, 66% retention — which
+  independently confirms the preset really is S0's configuration, measured by S0's
+  own tool through the new code path.
+
+  **But QUICK is a wiring preview, not a look preview: the arms are measurable and
+  NOT visible there.** 5000 disk particles carrying a 10–38% density modulation,
+  seen through 10000 halo dots, is below what an eye picks out. That cuts both ways
+  and is written into the preset header — a featureless QUICK frame is *not*
+  evidence of no arms, which is the same eyeball trap S0 was built to avoid. The
+  visual showpiece is the 120k FULL run (S0: continuous detections at 3.6–13× the
+  floor over R = 0.07–1.24), and producing it is S2/S4's job.
+
+  One look knob had to move for a non-aesthetic reason: `frame_percentile` is 0.85,
+  not the encounter presets' 0.92–0.98, because two thirds of the particles are an
+  unbounded Plummer halo while the disk stops at `r_max = 2.0` — a percentile tuned
+  on an encounter frames a small bright disk in a large empty field. The confirm
+  render also forced `[look.local_tone] strength = 2.0` in: a single galaxy packs its
+  whole disk mass inside R < 0.5 of a ~2.2-wide frame, so the core saturates into a
+  flat white sheet the global curve cannot recover (the A/B is `frames` vs
+  `rg_local2` in the retained dir). The rest of the look (palette, ramps, rig, splat
+  size) is provisional and belongs to S4.
 - **S2 — scale to 100k–200k.** A measured timing pass, not a config change:
   where the CPU Barnes-Hut path tops out, whether the GPU-resident path finally
   wins above the crossover it lost at QUICK, memory, and snapshot I/O at this N.

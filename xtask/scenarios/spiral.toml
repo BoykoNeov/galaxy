@@ -32,6 +32,16 @@
 # the outer disk (R >~ 1.4) heats to Q ~ 3.2 at EVERY particle count, so more particles
 # will not sharpen it — gas (S3) is the lever that resists that heating, not N.
 #
+# QUICK IS A WIRING PREVIEW, NOT A LOOK PREVIEW. The 15k QUICK realization does grow
+# the pattern — `galaxy-xtask arm-strength` on its snapshots measures A_2 peaking at
+# 5.3x the shot-noise floor (3.5x late-run, 66% retention), reproducing S0's own 15k
+# rung — but it is NOT VISIBLE in the render: 5000 disk particles carrying a 10-38%
+# density modulation, seen through 10000 halo dots, is below what the eye picks out.
+# That is exactly the trap S0 was built to avoid (measure, do not eyeball), and it
+# cuts both ways: do not read a featureless QUICK frame as "no arms". The visual
+# showpiece is the 120k FULL run, where S0 measured continuous detections at 3.6-13x
+# the floor across R = 0.07-1.24.
+#
 # LOOK KNOBS ARE PROVISIONAL. palette/ramps/rig/frame_percentile/splat_size are S4's
 # job (the hero render); they are set here only so the pipeline runs end-to-end. In
 # particular `frame_percentile` has to reach past the halo: two thirds of the particles
@@ -83,6 +93,17 @@ frame_percentile = 0.85 # reaches past the halo to hold the whole disk (see head
 # Two progenitors, not four: halo (dark, dim) and disk (luminous).
 palette = [[0.05, 0.035, 0.025], [1.0, 0.72, 0.45]]
 sf_progenitors = [1] # only the disk is luminous
+
+# Local (spatially-adaptive) tone compression, the shipped white-blob cure. A single
+# galaxy packs its whole disk mass inside R < 0.5 of a frame ~2.2 across, so the core
+# saturates into a flat white sheet that no exposure or levels move can recover. The
+# QUICK confirm-render A/B (M:\claud_projects\temp\s1_spiral_quick, `frames` vs
+# `rg_local2` = `regrade --local 2`, which the baked knob reproduces byte-identically)
+# is unambiguous: the wash becomes a black field of resolved stars. Provisional like
+# the rest of the look — S4 re-tunes at 1080p, where `radius` (32 px default) is
+# resolution-LITERAL and wants ~3x.
+[look.local_tone]
+strength = 2.0
 
 [[look.ramps]]
 inner = [0.05, 0.035, 0.025]

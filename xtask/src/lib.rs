@@ -1127,6 +1127,121 @@ pub fn toomre_q_profile(bins: &[ArmBin], g: f64) -> Vec<f64> {
         .collect()
 }
 
+// --- S2: scaling the isolated disk (unfurling-argent-arms) ---------------------
+// docs/plans/unfurling-argent-arms.md, milestone S2. S0 established that 120k runs
+// 6 rotations in 28 min on CPU Barnes-Hut; S2 asks the four questions that turn
+// that one data point into a production configuration: where the CPU tops out, what
+// the GPU path costs at this N (gas-free — a DIFFERENT comparison from G6's SPH
+// crossover), what ε should be once N moves, and what the run costs in bytes.
+//
+// Like `rung-spread` (I0), `grav-rung-spread` (I0b) and `arm-strength` (S0), the
+// measurement leaves the shipped force path textually untouched: the pure arithmetic
+// lives here, the wall-clock reporting in the `disk-scaling` CLI.
+
+/// Bytes one particle occupies in the v4 snapshot column set: `pos` 3×f64 + `vel`
+/// 3×f64 + `mass` f32 + `id` u64 + `progenitor` u16 + `kind` u8 + `u` f64 +
+/// `formation_time` f64 = 24 + 24 + 4 + 8 + 2 + 1 + 8 + 8.
+///
+/// This is the I/O budget's whole slope — the header is a fixed ~89 bytes, so at any
+/// interesting N the file size *is* this number times N. Gated against a real
+/// `galaxy_io` stream rather than re-derived by hand, so a column added to the format
+/// reds the test instead of silently under-reporting the disk cost of a run.
+pub const SNAPSHOT_BYTES_PER_PARTICLE: u64 = 79;
+
+/// Exact on-disk size of one `.snap` file holding `n` particles, including the
+/// versioned header (whose two length-prefixed strings make it configuration- rather
+/// than constant-sized). Mirrors the v4 layout documented in `galaxy_io::snapshot`.
+pub fn snapshot_file_bytes(n: usize, units: &str, code_version: &str) -> u64 {
+    let _ = (n, units, code_version);
+    todo!("S2: snapshot_file_bytes")
+}
+
+/// The halo/disk particle split of a scaling rung, as `(n_halo, n_disk)`. S0's
+/// ladder held a fixed **2:1 halo:disk** ratio at every rung (6k = 4k + 2k, 15k =
+/// 10k + 5k, 60k = 40k + 20k, 120k = 80k + 40k), and the `spiral` preset ships that
+/// same split — so a rung is expressible as one total-N number, and the S0 ladder is
+/// reproducible from it. The disk takes `n/3` (rounded down); the halo takes the
+/// remainder, so the total is preserved exactly for any `n`.
+pub fn rung_split(n_total: usize) -> (usize, usize) {
+    let _ = n_total;
+    todo!("S2: rung_split")
+}
+
+/// Gravitational softening at particle count `n`, scaled from a reference rung so the
+/// **mean interparticle spacing** stays a constant number of softening lengths:
+/// `ε ∝ n^(−1/3)` (spacing ∝ (V/n)^(1/3) at fixed volume).
+///
+/// This is the rule behind the plan's "softening must come down with N or the extra
+/// particles buy nothing": ε is the force resolution, and holding it fixed while N
+/// rises spends particles on sampling a potential that is already smoothed at the
+/// old scale. `n` is the TOTAL count — with [`rung_split`]'s fixed 2:1 ratio, scaling
+/// on total and on disk-only N are the same function.
+///
+/// It is a scaling rule, not a verdict: it says how far ε *should* move, and the
+/// arm-amplitude measurement says whether the move bought anything. Note it also
+/// reopens S0's timestep calibration — the converged 400 steps/rotation was measured
+/// AT ε = 0.02, and a smaller ε admits larger `|a|`.
+pub fn eps_for_n(eps_ref: f64, n_ref: usize, n: usize) -> f64 {
+    let _ = (eps_ref, n_ref, n);
+    todo!("S2: eps_for_n")
+}
+
+/// One rung of the timing ladder: a particle count and the measured wall-clock of a
+/// single force+integrate step at that count.
+///
+/// Per-step (not whole-run) is the unit that makes rungs comparable — S0's rungs ran
+/// different step counts, and a full 6-rotation run per rung would cost hours to
+/// measure something a warmed-up 20-step burst answers in seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepCost {
+    /// Total particle count of the rung.
+    pub n: usize,
+    /// Measured wall-clock of one step, in seconds.
+    pub per_step_secs: f64,
+}
+
+impl StepCost {
+    /// Per-step cost normalized by particle count, in nanoseconds. The number that
+    /// exposes the algorithmic regime: flat across rungs ⇒ linear scaling, climbing
+    /// ⇒ the `log N` term (or a memory wall) is biting.
+    pub fn ns_per_particle_step(&self) -> f64 {
+        todo!("S2: ns_per_particle_step")
+    }
+
+    /// Projected wall-clock of an `n_steps` run at this rung, in seconds. The
+    /// producibility number — S0's 2400 steps is the shipped `spiral` cadence.
+    pub fn run_secs(&self, n_steps: u64) -> f64 {
+        let _ = n_steps;
+        todo!("S2: run_secs")
+    }
+}
+
+/// The empirical cost exponent `p` in `t ∝ n^p` between two rungs:
+/// `log(t_b/t_a) / log(n_b/n_a)`.
+///
+/// Read against the theory: Barnes-Hut is `O(N log N)`, which over a 2× rung step
+/// looks like `p ≈ 1.06–1.1` — so `p ≈ 1` is "as designed", `p ≈ 2` means something
+/// has fallen back to all-pairs, and `p > 2` means the machine (cache/RAM), not the
+/// algorithm, is setting the cost. Returns `NaN` when the two rungs share a particle
+/// count (no baseline to difference against).
+pub fn scaling_exponent(a: StepCost, b: StepCost) -> f64 {
+    let _ = (a, b);
+    todo!("S2: scaling_exponent")
+}
+
+/// Max over particles of the relative difference between two acceleration fields,
+/// `|a_i − b_i| / |b_i|`, with `b` the reference (denominator). The GPU-vs-CPU
+/// analogue of [`accel_max_rel_vs_direct`], which pins BH against the exact direct
+/// sum — same convention, so the two numbers are directly comparable and the f32 GPU
+/// error can be read against the θ tree error it has to be judged next to.
+///
+/// Panics if the fields differ in length (a mismatched pair is a caller bug, not a
+/// number to report). An empty pair is `0.0` — no particle disagrees.
+pub fn accel_max_rel(a: &[DVec3], b: &[DVec3]) -> f64 {
+    let _ = (a, b);
+    todo!("S2: accel_max_rel")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2487,5 +2602,168 @@ mod tests {
             "a bin neighbouring an empty one has no dΩ/dR"
         );
         assert!(q[1].is_finite(), "an interior bin with neighbours resolves");
+    }
+
+    // --- S2: scaling the isolated disk ---------------------------------------
+
+    /// The I/O budget's oracle is the format itself, not a hand count: write a real
+    /// stream through `galaxy_io` and compare. If a column is ever appended to the
+    /// snapshot layout, this reds — instead of the estimator silently under-reporting
+    /// the disk cost of a 200k-particle run by tens of gigabytes.
+    #[test]
+    fn snapshot_bytes_match_a_real_galaxy_io_stream() {
+        let n = 7usize;
+        let state = State::from_phase_space(
+            vec![DVec3::new(1.0, 2.0, 3.0); n],
+            vec![DVec3::ZERO; n],
+            vec![0.5; n],
+        );
+        let header = galaxy_io::Header::for_state(&state, 3, 0.02, 0x00C0_FFEE, 0, "nbody-G1");
+        let mut buf: Vec<u8> = Vec::new();
+        galaxy_io::to_writer(&mut buf, &header, &state).expect("write to a Vec cannot fail");
+        assert_eq!(
+            snapshot_file_bytes(n, &header.units, &header.code_version),
+            buf.len() as u64,
+            "estimated size must equal the real v4 stream"
+        );
+    }
+
+    /// The header is fixed-size for a given (units, code_version); everything else is
+    /// per-particle. Differencing two counts isolates the slope from the intercept, so
+    /// this pins [`SNAPSHOT_BYTES_PER_PARTICLE`] independently of the header maths.
+    #[test]
+    fn snapshot_bytes_slope_is_the_per_particle_constant() {
+        let (u, v) = ("nbody-G1", "0.1.0");
+        let one = snapshot_file_bytes(1, u, v);
+        let thousand = snapshot_file_bytes(1001, u, v);
+        assert_eq!(
+            thousand - one,
+            1000 * SNAPSHOT_BYTES_PER_PARTICLE,
+            "1000 extra particles cost 1000 × the per-particle constant"
+        );
+        // 24 (pos) + 24 (vel) + 4 (mass) + 8 (id) + 2 (progenitor) + 1 (kind)
+        // + 8 (u) + 8 (formation_time) — hand-derived from the v4 layout.
+        assert_eq!(SNAPSHOT_BYTES_PER_PARTICLE, 79);
+        // A zero-particle snapshot is header-only, and the header is non-empty.
+        assert!(snapshot_file_bytes(0, u, v) > 0);
+    }
+
+    /// The ladder must reproduce S0's rungs from a single total-N number, or the S2
+    /// timing is measuring a different configuration than the one that returned GO.
+    #[test]
+    fn rung_split_reproduces_the_s0_ladder() {
+        for (total, want) in [
+            (6_000usize, (4_000usize, 2_000usize)),
+            (15_000, (10_000, 5_000)),
+            (60_000, (40_000, 20_000)),
+            (120_000, (80_000, 40_000)),
+        ] {
+            assert_eq!(rung_split(total), want, "S0 rung N = {total}");
+        }
+    }
+
+    /// Any N is expressible — the split never loses or invents a particle, so a rung
+    /// that is not a multiple of 3 still times exactly the N it claims.
+    #[test]
+    fn rung_split_preserves_the_total() {
+        for total in [0usize, 1, 2, 5, 100, 100_001, 250_000] {
+            let (halo, disk) = rung_split(total);
+            assert_eq!(halo + disk, total, "N = {total}");
+            assert!(halo >= disk, "the halo is the majority population (2:1)");
+        }
+    }
+
+    /// ε ∝ n^(−1/3), pinned at three points a hand calculation can check: the anchor
+    /// itself (exactly unchanged — a scaling rule that moves ε at the reference N
+    /// would silently invalidate S0's own run), an 8× rung (a clean factor of 2), and
+    /// a 2× rung (the cube root, to the digit).
+    #[test]
+    fn eps_scales_as_the_inverse_cube_root_of_n() {
+        let (eps0, n0) = (0.02, 120_000usize);
+        assert_eq!(eps_for_n(eps0, n0, n0), eps0, "the anchor is a fixed point");
+        assert!(
+            (eps_for_n(eps0, n0, 8 * n0) - eps0 / 2.0).abs() < 1e-15,
+            "8× the particles ⇒ half the softening"
+        );
+        assert!(
+            (eps_for_n(eps0, n0, n0 / 8) - eps0 * 2.0).abs() < 1e-15,
+            "the rule is symmetric — ⅛ the particles ⇒ twice the softening"
+        );
+        // 2^(−1/3) = 0.7937005259840998 ⇒ 0.015874010519681997.
+        assert!(
+            (eps_for_n(eps0, n0, 2 * n0) - 0.015_874_010_519_681_997).abs() < 1e-15,
+            "the 2× rung is the cube root, not a linear interpolation"
+        );
+        // Strictly decreasing in n — the whole point of the rule.
+        let ladder = [60_000, 120_000, 240_000, 480_000];
+        for w in ladder.windows(2) {
+            assert!(
+                eps_for_n(eps0, n0, w[1]) < eps_for_n(eps0, n0, w[0]),
+                "ε must fall as N rises ({} → {})",
+                w[0],
+                w[1]
+            );
+        }
+    }
+
+    /// The two projections a timing rung has to support: normalize for comparison
+    /// across rungs, and multiply out to the producibility verdict. Hand-derived from
+    /// round numbers so the arithmetic is checkable by eye.
+    #[test]
+    fn step_cost_projects_per_particle_and_whole_run() {
+        let c = StepCost {
+            n: 120_000,
+            per_step_secs: 0.6,
+        };
+        // 0.6 s / 120000 particles = 5 µs = 5000 ns per particle per step.
+        assert!((c.ns_per_particle_step() - 5_000.0).abs() < 1e-9);
+        // The shipped `spiral` cadence: 2400 steps ⇒ 1440 s = 24 min.
+        assert!((c.run_secs(2_400) - 1_440.0).abs() < 1e-9);
+        assert_eq!(c.run_secs(0), 0.0);
+    }
+
+    /// The exponent that says which regime a ladder is in. Synthetic costs built from
+    /// exact power laws, so the recovered `p` is the one that was put in.
+    #[test]
+    fn scaling_exponent_recovers_the_power_law() {
+        let cost = |n: usize, p: f64| StepCost {
+            n,
+            per_step_secs: (n as f64).powf(p) * 1e-9,
+        };
+        for p in [1.0, 1.08, 2.0] {
+            let got = scaling_exponent(cost(60_000, p), cost(240_000, p));
+            assert!((got - p).abs() < 1e-9, "want p = {p}, got {got}");
+        }
+        // No baseline to difference against ⇒ an honest NaN, not a divide-by-zero ∞.
+        let same = StepCost {
+            n: 1000,
+            per_step_secs: 1.0,
+        };
+        assert!(scaling_exponent(same, same).is_nan());
+    }
+
+    /// The GPU-vs-CPU accuracy readout, on hand-built fields: it must report the
+    /// WORST particle (not a mean, which a single catastrophic row would hide) and
+    /// normalize by the reference magnitude.
+    #[test]
+    fn accel_max_rel_reports_the_worst_particle() {
+        let reference = vec![
+            DVec3::new(10.0, 0.0, 0.0),
+            DVec3::new(0.0, 100.0, 0.0),
+            DVec3::new(0.0, 0.0, 1.0),
+        ];
+        // Absolute errors 0.1, 1.0, 0.01 ⇒ relative 1e-2, 1e-2, 1e-2 … make one worse.
+        let candidate = vec![
+            DVec3::new(10.1, 0.0, 0.0),
+            DVec3::new(0.0, 101.0, 0.0),
+            DVec3::new(0.0, 0.0, 1.05),
+        ];
+        let got = accel_max_rel(&candidate, &reference);
+        assert!(
+            (got - 0.05).abs() < 1e-12,
+            "expected the 5% particle to carry the number, got {got}"
+        );
+        assert_eq!(accel_max_rel(&reference, &reference), 0.0);
+        assert_eq!(accel_max_rel(&[], &[]), 0.0);
     }
 }

@@ -1349,7 +1349,9 @@ late-time positions — N-body is chaotic).
 - **`scenario.toml` front-end + the Toomre encounter zoo (landed, M6f) —
   scenarios become data.** `xtask::spec` grows the declarative schema
   (`ScenarioSpec`: `[model]` galaxies/orientations/counts, `[orbit]`, `[sim]`,
-  `[look]`, `[rig]`), a compile-time-embedded preset registry
+  `[look]`, `[rig]`; `[orbit]` later became **present-iff the kind has two
+  galaxies** — see the single-galaxy kind below), a compile-time-embedded preset
+  registry
   (`xtask/scenarios/*.toml`), and `build_scenario(spec, quick)` — main.rs is
   now pure glue. serde/toml is an **xtask-only dependency by design**: the
   engine crates stay serde-free.
@@ -1947,7 +1949,28 @@ late-time positions — N-body is chaotic).
     `validate()` calls it so a fragmenting layer (`min Q_gas < 1`), out-of-range
     `f`, or non-positive `c_s` fails the front-end with the reason named. Gas is a
     **disk-plummer-only** knob in v1 (the IC supports NFW-halo gas; the pipeline
-    keeps it minimal), rejected on the other kinds.
+    keeps it minimal), rejected on the other kinds — including the later
+    single-galaxy kind below.
+- **Single-galaxy model kind — `disk-plummer-single` (landed, S1 of
+  docs/plans/unfurling-argent-arms.md).** The fourth `[model] kind`: ONE
+  `ExponentialDisk` in ONE live Plummer halo, driven directly (no
+  `DiskCollision`), for a self-gravitating disk that grows its own spiral arms.
+  Two progenitors (halo 0, disk 1), so the palette/ramp length rule halves; the
+  `spiral` preset carries the S0-measured configuration. Gas-free in v1 — gas on
+  one disk is the S3 subject, and it would silently touch four predicates written
+  against the pair kind.
+  - **`[orbit]` is present-iff-pair, enforced both ways.** It became
+    `Option<OrbitSpec>`, and the model match now yields the progenitor count *and*
+    `wants_orbit` together, so those two facts about a model cannot drift apart. A
+    missing `[orbit]` on an encounter is an error, not a silent default; an
+    `[orbit]` on a single galaxy is a dead knob.
+  - **Galaxy-key presence is per kind.** `[model]` is a strict superset of every
+    kind's keys, so `ModelTable` checks `galaxy` vs `galaxy1`/`galaxy2` per kind —
+    serde cannot express "these two, not that one" on a shared table. Same
+    discipline as `RigTable`'s per-kind knob checks.
+  - **The Toomre orientation angles are rejected here, not ignored.**
+    `inclination_deg`/`argument_deg` are measured against an orbital plane a single
+    galaxy does not have; the error names `[rig]` as where view angles live.
 - **`run_movie` gas-gated solver swap — `simulate_snapshots` (landed, M7c).** The
   movie pipeline's simulate step is extracted into a testable lib seam,
   `galaxy_xtask::simulate::simulate_snapshots(&Scenario, &Path)`, that picks the

@@ -2939,6 +2939,36 @@ sound_speed = 0.1
                 "gas",
                 "gas on the single-galaxy kind (S3's subject, not S1's)",
             ),
+            // The two OTHER gas-presence predicates. Both are spelled "does the model
+            // carry gas at all", so a new gas-free kind inherits them for free — but
+            // that is a property of how they happen to be written, and a later
+            // refactor into a per-kind match arm (the shape `gamma`/`u_floor` use)
+            // would silently start accepting both knobs here. Gated so it cannot
+            // happen quietly.
+            (
+                format!(
+                    "{spiral}
+[look.gas]
+color = [0.4, 0.58, 1.0]
+emissivity = 20.0
+opacity = 100.0
+"
+                ),
+                "look.gas",
+                "[look.gas] on a gas-free single galaxy — a dead volumetric look",
+            ),
+            (
+                format!(
+                    "{spiral}
+[physics.star_formation]
+rho_thresh = 0.5
+efficiency = 0.5
+seed = 1
+"
+                ),
+                "star_formation",
+                "[physics.star_formation] on a gas-free single galaxy — nothing to convert",
+            ),
             (
                 edit(
                     spiral,

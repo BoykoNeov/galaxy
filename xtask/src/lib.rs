@@ -1152,8 +1152,10 @@ pub const SNAPSHOT_BYTES_PER_PARTICLE: u64 = 79;
 /// versioned header (whose two length-prefixed strings make it configuration- rather
 /// than constant-sized). Mirrors the v4 layout documented in `galaxy_io::snapshot`.
 pub fn snapshot_file_bytes(n: usize, units: &str, code_version: &str) -> u64 {
-    let _ = (n, units, code_version);
-    todo!("S2: snapshot_file_bytes")
+    // magic (8) + version (4) + time/step/scale_factor/softening/n_particles/
+    // rng_seed/config_hash (7 × 8) + two length-prefixed strings (4 + len each).
+    let header = 8 + 4 + 7 * 8 + (4 + units.len() as u64) + (4 + code_version.len() as u64);
+    header + n as u64 * SNAPSHOT_BYTES_PER_PARTICLE
 }
 
 /// The halo/disk particle split of a scaling rung, as `(n_halo, n_disk)`. S0's
@@ -1163,8 +1165,8 @@ pub fn snapshot_file_bytes(n: usize, units: &str, code_version: &str) -> u64 {
 /// reproducible from it. The disk takes `n/3` (rounded down); the halo takes the
 /// remainder, so the total is preserved exactly for any `n`.
 pub fn rung_split(n_total: usize) -> (usize, usize) {
-    let _ = n_total;
-    todo!("S2: rung_split")
+    let disk = n_total / 3;
+    (n_total - disk, disk)
 }
 
 /// Gravitational softening at particle count `n`, scaled from a reference rung so the
@@ -1182,8 +1184,12 @@ pub fn rung_split(n_total: usize) -> (usize, usize) {
 /// reopens S0's timestep calibration — the converged 400 steps/rotation was measured
 /// AT ε = 0.02, and a smaller ε admits larger `|a|`.
 pub fn eps_for_n(eps_ref: f64, n_ref: usize, n: usize) -> f64 {
-    let _ = (eps_ref, n_ref, n);
-    todo!("S2: eps_for_n")
+    if n == 0 || n_ref == 0 {
+        return f64::NAN;
+    }
+    // cbrt of the ratio, not `powf(-1/3)`: exact at the anchor (ratio 1) and at
+    // perfect cubes, which is what the fixed-point and 8× gates assert.
+    eps_ref / (n as f64 / n_ref as f64).cbrt()
 }
 
 /// One rung of the timing ladder: a particle count and the measured wall-clock of a
@@ -1205,14 +1211,16 @@ impl StepCost {
     /// exposes the algorithmic regime: flat across rungs ⇒ linear scaling, climbing
     /// ⇒ the `log N` term (or a memory wall) is biting.
     pub fn ns_per_particle_step(&self) -> f64 {
-        todo!("S2: ns_per_particle_step")
+        if self.n == 0 {
+            return f64::NAN;
+        }
+        self.per_step_secs * 1e9 / self.n as f64
     }
 
     /// Projected wall-clock of an `n_steps` run at this rung, in seconds. The
     /// producibility number — S0's 2400 steps is the shipped `spiral` cadence.
     pub fn run_secs(&self, n_steps: u64) -> f64 {
-        let _ = n_steps;
-        todo!("S2: run_secs")
+        self.per_step_secs * n_steps as f64
     }
 }
 
@@ -1225,8 +1233,10 @@ impl StepCost {
 /// algorithm, is setting the cost. Returns `NaN` when the two rungs share a particle
 /// count (no baseline to difference against).
 pub fn scaling_exponent(a: StepCost, b: StepCost) -> f64 {
-    let _ = (a, b);
-    todo!("S2: scaling_exponent")
+    if a.n == b.n || a.n == 0 || b.n == 0 {
+        return f64::NAN;
+    }
+    (b.per_step_secs / a.per_step_secs).ln() / (b.n as f64 / a.n as f64).ln()
 }
 
 /// Max over particles of the relative difference between two acceleration fields,
@@ -1238,8 +1248,17 @@ pub fn scaling_exponent(a: StepCost, b: StepCost) -> f64 {
 /// Panics if the fields differ in length (a mismatched pair is a caller bug, not a
 /// number to report). An empty pair is `0.0` — no particle disagrees.
 pub fn accel_max_rel(a: &[DVec3], b: &[DVec3]) -> f64 {
-    let _ = (a, b);
-    todo!("S2: accel_max_rel")
+    assert_eq!(
+        a.len(),
+        b.len(),
+        "accel_max_rel: {} vs {} accelerations",
+        a.len(),
+        b.len()
+    );
+    a.iter()
+        .zip(b)
+        .map(|(x, r)| (*x - *r).length() / r.length().max(f64::MIN_POSITIVE))
+        .fold(0.0_f64, f64::max)
 }
 
 #[cfg(test)]

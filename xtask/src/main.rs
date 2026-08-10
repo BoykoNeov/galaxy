@@ -73,7 +73,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use galaxy_core::{DVec3, Species, State};
+use galaxy_core::{DVec3, ForceSolver, Species, State};
 use galaxy_grade::{grade_file, BloomConfig, GradeConfig, ToneMap};
 use galaxy_ic::{ExponentialDisk, Plummer};
 use galaxy_render::camera::DEFAULT_MARGIN;
@@ -210,6 +210,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // readout that explains a null result. No sim, no render.
     if args.first().map(String::as_str) == Some("arm-strength") {
         return arm_strength_cmd(&args[1..]);
+    }
+
+    // `disk-scaling` is S2's timing pass (docs/plans/unfurling-argent-arms.md): the
+    // per-step cost of the S0 disk per rung of the particle ladder, on CPU
+    // Barnes-Hut and (with --gpu) the GPU-resident LBVH path, with the f32 accuracy
+    // check that has to clear before a GPU timing number means anything. No render;
+    // the shipped force path is untouched.
+    if args.first().map(String::as_str) == Some("disk-scaling") {
+        return disk_scaling_cmd(&args[1..]);
     }
 
     let quick = std::env::var_os("GALAXY_MOVIE_QUICK").is_some();
@@ -1928,6 +1937,547 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         out.display(),
     );
     Ok(())
+}
+
+// --- S2: the scaling ladder (unfurling-argent-arms) ----------------------------
+
+/// S2's measurement: what one step of the S0 disk COSTS, per rung of the particle
+/// ladder, on both force backends — plus the accuracy check that has to clear
+/// before a GPU timing number means anything.
+///
+/// S0 already produced one cost data point (120k, 6 rotations, 28 min CPU) and it
+/// carried the "100k–200k is producible" verdict. S2 turns that point into a curve,
+/// because a single point cannot say where the path tops out, cannot price a rung
+/// the plan has not run, and cannot compare backends at all.
+///
+/// **Per-step bursts, not whole runs.** A rung is timed by warming up and then
+/// timing a short burst, best-of-N to damp scheduler noise. Full 6-rotation runs per
+/// rung would cost hours to measure something a warmed-up burst answers in seconds,
+/// and per-step cost is the unit that stays comparable across rungs that ran
+/// different step counts.
+///
+/// **Time t = 0 AND a late-time state (`--from`).** Barnes-Hut cost is
+/// clustering-sensitive: the S0 disk forms a bar, the tree deepens, and the walk
+/// gets longer. A t=0-only ladder therefore *under*-reports the production cost. The
+/// retained S0 snapshots are the free late-time input — pass the last one.
+///
+/// **The GPU comparison is NOT G6's.** G6 measured the *SPH* path losing to the CPU
+/// at QUICK (2500 gas particles, grid + frozen-h_max over-gather). This scenario is
+/// gas-free: the comparison here is LBVH gravity against rayon Barnes-Hut, a
+/// different kernel mix, and the old verdict does not transfer in either direction.
+///
+/// **Accuracy gates the timing, not the other way round.** The GPU path is f32
+/// (`galaxy_gpu` docs: no portable f64 compute in wgpu), so a timing win is
+/// worthless unless the forces are good enough to grow the same arms. Every rung
+/// reports `max |a_gpu − a_cpu| / |a_cpu|`, and rungs at or below `--direct-cap` also
+/// report both backends against the exact O(N²) direct sum — which is the number
+/// that matters, because it puts the f32 error next to the θ = 0.5 tree error the
+/// pipeline already accepts.
+///
+/// This is a measurement, so — like `rung-spread` (I0), `grav-rung-spread` (I0b) and
+/// `arm-strength` (S0) — it leaves the shipped force path textually untouched. In
+/// particular it does NOT wire a gas-free GPU branch into `simulate_snapshots`: that
+/// path is deliberately hardcoded CPU (byte-identity), and wiring is a follow-up only
+/// if the number justifies it.
+///
+/// Usage: `disk-scaling [--rungs N,N,…] [--steps K] [--repeats R] [--run-steps K]
+/// [--snapshots K] [--eps E] [--eps-scaled] [--gpu] [--direct-cap N]
+/// [--from <snapshot.snap>] [--io-probe <dir>] [--disk-mass M] [--halo-mass M]
+/// [--halo-scale A] [--scale-length RD] [--q Q] [--seed S]`.
+fn disk_scaling_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    const USAGE: &str = "usage: disk-scaling [--rungs N,N,...] [--steps K] [--repeats R] \
+         [--run-steps K] [--snapshots K] [--eps E] [--eps-scaled] [--gpu] [--direct-cap N] \
+         [--from <snapshot.snap>] [--io-probe <dir>] [--disk-mass M] [--halo-mass M] \
+         [--halo-scale A] [--scale-length RD] [--q Q] [--seed S]";
+    // S0's four rungs plus the two the plan has never run — the whole point is to
+    // price the band the user's scope call asked for (100k–200k) and one past it.
+    let mut rungs: Vec<usize> = vec![15_000, 60_000, 120_000, 240_000];
+    // 40 steps = the shipped `spiral` snapshot interval. That is not cosmetic on the
+    // GPU side: a burst ends in one readback (to force the queue to drain), so a burst
+    // of 40 amortizes exactly the one readback per interval a production GPU run would
+    // pay. A short burst would charge that readback 10× too often.
+    let (mut steps, mut repeats) = (40_u64, 2_u32);
+    // The shipped `spiral` cadence: 2400 steps = 6 rotations, 61 snapshots.
+    let (mut run_steps, mut snapshots) = (2_400_u64, 61_usize);
+    let mut eps = 0.02_f64;
+    let mut eps_scaled = false;
+    let mut gpu = false;
+    // The O(N²) oracle is affordable only at the low rungs; 20k ⇒ 4×10⁸ pairs.
+    let mut direct_cap = 20_000_usize;
+    let mut from: Option<PathBuf> = None;
+    let mut io_probe: Option<PathBuf> = None;
+    let (mut disk_mass, mut halo_mass, mut halo_scale) = (0.4_f64, 1.0_f64, 1.0_f64);
+    let (mut scale_length, mut q) = (0.5_f64, 1.2_f64);
+    let mut seed = 0x00C0_FFEE_u64;
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |flag: &str| -> Result<String, String> {
+            it.next()
+                .cloned()
+                .ok_or(format!("{flag} needs a value\n{USAGE}"))
+        };
+        macro_rules! num {
+            ($flag:expr, $slot:expr) => {{
+                $slot = val($flag)?
+                    .parse()
+                    .map_err(|_| format!("{} must be a number", $flag))?
+            }};
+        }
+        match a.as_str() {
+            "--rungs" => {
+                rungs = val("--rungs")?
+                    .split(',')
+                    .map(|s| s.trim().parse::<usize>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "--rungs must be a comma-separated list of integers")?;
+            }
+            "--steps" => num!("--steps", steps),
+            "--repeats" => num!("--repeats", repeats),
+            "--run-steps" => num!("--run-steps", run_steps),
+            "--snapshots" => num!("--snapshots", snapshots),
+            "--eps" => num!("--eps", eps),
+            "--eps-scaled" => eps_scaled = true,
+            "--gpu" => gpu = true,
+            "--direct-cap" => num!("--direct-cap", direct_cap),
+            "--from" => from = Some(PathBuf::from(val("--from")?)),
+            "--io-probe" => io_probe = Some(PathBuf::from(val("--io-probe")?)),
+            "--disk-mass" => num!("--disk-mass", disk_mass),
+            "--halo-mass" => num!("--halo-mass", halo_mass),
+            "--halo-scale" => num!("--halo-scale", halo_scale),
+            "--scale-length" => num!("--scale-length", scale_length),
+            "--q" => num!("--q", q),
+            "--seed" => num!("--seed", seed),
+            other => return Err(format!("unexpected argument `{other}`\n{USAGE}").into()),
+        }
+    }
+    if steps == 0 || repeats == 0 {
+        return Err("--steps and --repeats must be non-zero".into());
+    }
+    for (name, v) in [
+        ("--disk-mass", disk_mass),
+        ("--halo-mass", halo_mass),
+        ("--halo-scale", halo_scale),
+        ("--scale-length", scale_length),
+        ("--q", q),
+        ("--eps", eps),
+    ] {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(format!("{name} must be positive and finite (got {v})").into());
+        }
+    }
+
+    // The IC family S0 measured (and `spiral` ships): a near-maximal cool disk in a
+    // live Plummer halo. dt is irrelevant to per-step COST but is taken from S0's
+    // measured-converged cadence anyway, so a burst is a burst of the real run.
+    let halo = Plummer::new(G, halo_mass, halo_scale);
+    let r_max = 4.0 * scale_length;
+    let disk = ExponentialDisk::new(disk_mass, scale_length, 0.1 * scale_length, r_max, halo)
+        .with_toomre_q(q);
+    let r_ref = 2.0 * scale_length;
+    let t_orbit = std::f64::consts::TAU * r_ref / disk.circular_velocity(r_ref);
+    let dt = t_orbit / 400.0;
+
+    println!(
+        "S2 disk-scaling — what does one step COST, and where does it top out?\n\
+         (docs/plans/unfurling-argent-arms.md)\n\
+         ladder     {rungs:?} (2:1 halo:disk, S0's split)\n\
+         timing     {steps} steps/burst, best of {repeats}, after a warmup burst\n\
+         softening  {}\n\
+         backends   CPU Barnes-Hut (theta = {THETA}){}\n\
+         projection {run_steps} steps (the shipped `spiral` cadence), \
+             {snapshots} snapshots\n",
+        if eps_scaled {
+            format!("--eps-scaled: eps ∝ N^(-1/3) anchored at S0's (120k, {eps})")
+        } else {
+            format!("eps = {eps} (fixed, S0's value at every rung)")
+        },
+        if gpu {
+            " + GPU-resident LBVH (f32)"
+        } else {
+            " only (pass --gpu to add the GPU-resident LBVH path)"
+        },
+    );
+
+    // One resident stepper for the whole ascending ladder: creating a device per rung
+    // provokes the documented wgpu device-churn flake, and reuse measures steady state
+    // (the same discipline `bench_step_cost` uses).
+    let mut resident: Option<(f64, galaxy_gpu::GpuResidentLeapfrog)> = None;
+
+    println!(
+        "  {:>9} {:>8} {:>10} {:>10} {:>10} {:>9} {:>10} {:>9} {:>8} {:>9}",
+        "N",
+        "eps",
+        "CPU ms/st",
+        "ns/part",
+        "GPU ms/st",
+        "GPU x",
+        "run (CPU)",
+        "run (GPU)",
+        "state MB",
+        "snaps GB",
+    );
+
+    let mut cpu_costs: Vec<galaxy_xtask::StepCost> = Vec::new();
+    let mut gpu_costs: Vec<galaxy_xtask::StepCost> = Vec::new();
+    let mut accuracy: Vec<GpuAccuracy> = Vec::new();
+
+    for &n_total in &rungs {
+        let (n_halo, n_disk) = galaxy_xtask::rung_split(n_total);
+        let eps_n = if eps_scaled {
+            galaxy_xtask::eps_for_n(eps, 120_000, n_total)
+        } else {
+            eps
+        };
+        let state = disk.sample(n_halo, n_disk, seed);
+
+        let cpu = time_cpu_step(&state, eps_n, dt, steps, repeats);
+        let gpu_cost = if gpu {
+            Some(time_gpu_step(
+                &mut resident,
+                &state,
+                eps_n,
+                dt,
+                steps,
+                repeats,
+            )?)
+        } else {
+            None
+        };
+
+        // Accuracy: the f32 GPU force field against the CPU tree it would replace,
+        // and (where the O(N²) oracle is affordable) both against the exact sum.
+        if gpu {
+            let acc_gpu = gpu_accelerations(&state, eps_n)?;
+            let mut acc_cpu = vec![DVec3::ZERO; state.len()];
+            BarnesHut::new(G, eps_n, THETA).accelerations(&state, &mut acc_cpu);
+            let vs_cpu = galaxy_xtask::accel_max_rel(&acc_gpu, &acc_cpu);
+            let spread = rel_quantiles(&acc_gpu, &acc_cpu);
+            let vs_exact = if n_total <= direct_cap {
+                let mut exact = vec![DVec3::ZERO; state.len()];
+                galaxy_solvers::DirectSum::new(G, eps_n).accelerations(&state, &mut exact);
+                Some((
+                    galaxy_xtask::accel_max_rel(&acc_gpu, &exact),
+                    galaxy_xtask::accel_max_rel(&acc_cpu, &exact),
+                ))
+            } else {
+                None
+            };
+            accuracy.push(GpuAccuracy {
+                n: n_total,
+                vs_cpu,
+                spread,
+                vs_exact,
+            });
+        }
+
+        // Memory floor and I/O budget. `state MB` is the STATE columns only (the
+        // tree, the acc buffer and the renderprep frame are on top) — a floor, not a
+        // peak RSS.
+        let state_mb = n_total as f64 * STATE_BYTES_PER_PARTICLE as f64 / (1 << 20) as f64;
+        let snaps_gb = snapshots as f64
+            * galaxy_xtask::snapshot_file_bytes(n_total, "nbody-G1", env!("CARGO_PKG_VERSION"))
+                as f64
+            / (1u64 << 30) as f64;
+
+        println!(
+            "  {:>9} {:>8.5} {:>10.2} {:>10.1} {:>10} {:>9} {:>10} {:>9} {:>8.1} {:>9.2}",
+            n_total,
+            eps_n,
+            cpu.per_step_secs * 1e3,
+            cpu.ns_per_particle_step(),
+            gpu_cost
+                .map(|g| format!("{:.2}", g.per_step_secs * 1e3))
+                .unwrap_or_else(|| "-".into()),
+            gpu_cost
+                .map(|g| format!("{:.1}x", cpu.per_step_secs / g.per_step_secs))
+                .unwrap_or_else(|| "-".into()),
+            hms(cpu.run_secs(run_steps)),
+            gpu_cost
+                .map(|g| hms(g.run_secs(run_steps)))
+                .unwrap_or_else(|| "-".into()),
+            state_mb,
+            snaps_gb,
+        );
+
+        if let Some(dir) = &io_probe {
+            std::fs::create_dir_all(dir)?;
+            let path = dir.join(format!("probe_{n_total}.snap"));
+            let header = galaxy_io::Header::for_state(&state, 0, eps_n, seed, 0, "nbody-G1");
+            let t = std::time::Instant::now();
+            galaxy_io::write_file(&path, &header, &state)?;
+            let secs = t.elapsed().as_secs_f64();
+            let bytes = std::fs::metadata(&path)?.len();
+            let estimated =
+                galaxy_xtask::snapshot_file_bytes(n_total, "nbody-G1", env!("CARGO_PKG_VERSION"));
+            println!(
+                "      io-probe: {:.1} MB in {:.2} s ({:.0} MB/s), estimator {} \
+                 → whole run {:.1} min",
+                bytes as f64 / (1 << 20) as f64,
+                secs,
+                bytes as f64 / (1 << 20) as f64 / secs,
+                if bytes == estimated {
+                    "exact"
+                } else {
+                    "MISMATCH"
+                },
+                secs * snapshots as f64 / 60.0,
+            );
+            std::fs::remove_file(&path)?;
+        }
+
+        cpu_costs.push(cpu);
+        if let Some(g) = gpu_cost {
+            gpu_costs.push(g);
+        }
+    }
+
+    // The regime readout: p in t ∝ N^p between consecutive rungs.
+    println!("\n  scaling exponent p (t ∝ N^p; Barnes-Hut theory ≈ 1.05–1.1 over a 2× step):");
+    for w in cpu_costs.windows(2) {
+        println!(
+            "    CPU {:>7} → {:<7}  p = {:.2}",
+            w[0].n,
+            w[1].n,
+            galaxy_xtask::scaling_exponent(w[0], w[1])
+        );
+    }
+    for w in gpu_costs.windows(2) {
+        println!(
+            "    GPU {:>7} → {:<7}  p = {:.2}",
+            w[0].n,
+            w[1].n,
+            galaxy_xtask::scaling_exponent(w[0], w[1])
+        );
+    }
+
+    if !accuracy.is_empty() {
+        println!(
+            "\n  GPU accuracy (f32 LBVH). The gate is NOT `is it small` but `is it small\n\
+             \x20 NEXT TO the theta = {THETA} tree error the pipeline already accepts`:"
+        );
+        for GpuAccuracy {
+            n,
+            vs_cpu,
+            spread,
+            vs_exact,
+        } in &accuracy
+        {
+            match vs_exact {
+                Some((gpu_ex, cpu_ex)) => println!(
+                    "    N = {n:>7}  vs CPU tree: max {vs_cpu:.2e} p99 {:.2e} p50 {:.2e}   \
+                     vs EXACT max: GPU {gpu_ex:.2e}, CPU tree {cpu_ex:.2e}",
+                    spread.0, spread.1,
+                ),
+                None => println!(
+                    "    N = {n:>7}  vs CPU tree: max {vs_cpu:.2e} p99 {:.2e} p50 {:.2e}   \
+                     (vs exact skipped: N > --direct-cap)",
+                    spread.0, spread.1,
+                ),
+            }
+        }
+        println!(
+            "    (max is a ONE-particle statistic and lands on whichever particle sits\n\
+             \x20    nearest a force cancellation — |a| in the denominator. p50/p99 are what\n\
+             \x20    say whether the field as a whole agrees; the decisive test is the\n\
+             \x20    STATISTICAL one: run both backends and compare `arm-strength`.)"
+        );
+    }
+
+    // The late-time arm: the same measurement on a real evolved state. Barnes-Hut
+    // cost tracks clustering, so this is the factor a t=0 ladder is missing.
+    if let Some(path) = &from {
+        let (header, state) = galaxy_io::read_file(path)?;
+        let n = state.len();
+        let cpu = time_cpu_step(&state, eps_n_of(&header, eps), dt, steps, repeats);
+        let ic = disk.sample(
+            galaxy_xtask::rung_split(n).0,
+            galaxy_xtask::rung_split(n).1,
+            seed,
+        );
+        let cpu_t0 = time_cpu_step(&ic, eps_n_of(&header, eps), dt, steps, repeats);
+        println!(
+            "\n  late-time cost ({}, t = {:.2}, N = {n}):\n\
+             \x20   CPU {:.2} ms/step vs {:.2} ms/step at t = 0  ⇒  clustering factor {:.2}x\n\
+             \x20   projected {run_steps}-step run at the LATE-TIME cost: {}",
+            path.display(),
+            state.time,
+            cpu.per_step_secs * 1e3,
+            cpu_t0.per_step_secs * 1e3,
+            cpu.per_step_secs / cpu_t0.per_step_secs,
+            hms(cpu.run_secs(run_steps)),
+        );
+        if gpu {
+            let g = time_gpu_step(
+                &mut resident,
+                &state,
+                eps_n_of(&header, eps),
+                dt,
+                steps,
+                repeats,
+            )?;
+            let g0 = time_gpu_step(
+                &mut resident,
+                &ic,
+                eps_n_of(&header, eps),
+                dt,
+                steps,
+                repeats,
+            )?;
+            println!(
+                "\x20   GPU {:.2} ms/step vs {:.2} ms/step at t = 0  ⇒  clustering factor {:.2}x",
+                g.per_step_secs * 1e3,
+                g0.per_step_secs * 1e3,
+                g.per_step_secs / g0.per_step_secs,
+            );
+        }
+    }
+    println!();
+    Ok(())
+}
+
+/// One rung's GPU force-accuracy readout: the f32 LBVH field against the CPU tree it
+/// would replace, and — where the O(N²) oracle is affordable — both against the exact
+/// direct sum, so the f32 error can be read next to the θ tree error rather than
+/// against an absolute threshold nobody has justified.
+struct GpuAccuracy {
+    n: usize,
+    vs_cpu: f64,
+    /// `(p99, p50)` of the same per-particle relative difference — the distribution
+    /// behind the one-particle max.
+    spread: (f64, f64),
+    /// `(GPU vs exact, CPU tree vs exact)`, or `None` past `--direct-cap`.
+    vs_exact: Option<(f64, f64)>,
+}
+
+/// `(p99, p50)` of the per-particle relative difference `|a_i − b_i| / |b_i|` — the
+/// context that keeps [`galaxy_xtask::accel_max_rel`]'s one-particle maximum
+/// interpretable. Reporting only: the gated headline stays the max.
+fn rel_quantiles(a: &[DVec3], b: &[DVec3]) -> (f64, f64) {
+    let mut rel: Vec<f64> = a
+        .iter()
+        .zip(b)
+        .map(|(x, r)| (*x - *r).length() / r.length().max(f64::MIN_POSITIVE))
+        .collect();
+    if rel.is_empty() {
+        return (0.0, 0.0);
+    }
+    rel.sort_by(f64::total_cmp);
+    let at = |f: f64| rel[((f * rel.len() as f64) as usize).min(rel.len() - 1)];
+    (at(0.99), at(0.50))
+}
+
+/// In-memory bytes per particle of a `State`: `pos`/`vel` 3×f64 each, `mass` f64,
+/// `id` u64, `progenitor` u16, `kind` u8, `u` f64, `formation_time` f64. Larger than
+/// the on-disk [`galaxy_xtask::SNAPSHOT_BYTES_PER_PARTICLE`] because `mass` is f64 in
+/// core and f32 on disk.
+const STATE_BYTES_PER_PARTICLE: usize = 24 + 24 + 8 + 8 + 2 + 1 + 8 + 8;
+
+/// The softening a `--from` snapshot was run at, so the late-time timing walks the
+/// tree the run actually built. Falls back to the CLI value if the header carries a
+/// non-positive one.
+fn eps_n_of(header: &galaxy_io::Header, fallback: f64) -> f64 {
+    if header.softening > 0.0 {
+        header.softening
+    } else {
+        fallback
+    }
+}
+
+/// Wall-clock of one CPU Barnes-Hut leapfrog step at this state, as best-of-`repeats`
+/// bursts of `steps` after one warmup burst. Best-of (not mean) because the noise is
+/// one-sided — another process stealing a core can only make a burst slower.
+fn time_cpu_step(
+    state: &State,
+    eps: f64,
+    dt: f64,
+    steps: u64,
+    repeats: u32,
+) -> galaxy_xtask::StepCost {
+    use galaxy_core::{Integrator, LeapfrogKdk, StaticBackground};
+    let bg = StaticBackground;
+    let burst = |s: &State| -> f64 {
+        let mut w = s.clone();
+        let mut solver = BarnesHut::new(G, eps, THETA);
+        let mut integ = LeapfrogKdk::new();
+        integ.prime(&w, &mut solver); // exclude the first-step priming force eval
+        let t = std::time::Instant::now();
+        for _ in 0..steps {
+            integ.step(&mut w, &mut solver, &bg, dt);
+        }
+        t.elapsed().as_secs_f64() / steps as f64
+    };
+    burst(state); // warmup: allocator, thread pool, caches
+    let mut best = f64::INFINITY;
+    for _ in 0..repeats {
+        best = best.min(burst(state));
+    }
+    galaxy_xtask::StepCost {
+        n: state.len(),
+        per_step_secs: best,
+    }
+}
+
+/// Wall-clock of one GPU-resident LBVH leapfrog step, same burst discipline. The
+/// stepper is created once and reused across rungs (`resident`): per-rung device
+/// creation provokes the documented wgpu device-churn flake, and reuse measures
+/// steady state. Softening is baked into the stepper at construction, so a ladder
+/// with `--eps-scaled` rebuilds it when ε changes.
+fn time_gpu_step(
+    resident: &mut Option<(f64, galaxy_gpu::GpuResidentLeapfrog)>,
+    state: &State,
+    eps: f64,
+    dt: f64,
+    steps: u64,
+    repeats: u32,
+) -> Result<galaxy_xtask::StepCost, Box<dyn std::error::Error>> {
+    // `GpuResidentLeapfrog` owns (g, softening, theta) from construction, and exposes
+    // no accessor for them — so the ε it was built with is tracked alongside it here
+    // rather than by adding a getter to the shipped GPU crate. A changed ε means a new
+    // stepper, otherwise the timing would silently be at the old force law.
+    let rebuild = resident.as_ref().is_none_or(|(e, _)| *e != eps);
+    if rebuild {
+        *resident = Some((eps, galaxy_gpu::GpuResidentLeapfrog::new(G, eps, THETA)?));
+    }
+    let (_, r) = resident.as_mut().expect("built above");
+    r.upload(state);
+    r.step_many(dt, steps); // warmup: pipeline/shader warmup, buffer first-touch
+    let mut best = f64::INFINITY;
+    for _ in 0..repeats {
+        let t = std::time::Instant::now();
+        r.step_many(dt, steps);
+        // `step_many` batches submits; a readback forces the queue to drain, so the
+        // measured time is work COMPLETED, not work merely enqueued.
+        let _ = r.snapshot();
+        best = best.min(t.elapsed().as_secs_f64() / steps as f64);
+    }
+    Ok(galaxy_xtask::StepCost {
+        n: state.len(),
+        per_step_secs: best,
+    })
+}
+
+/// The GPU force field for the accuracy check, via [`galaxy_gpu::GpuLbvhFused`] — the
+/// `ForceSolver` wrapper over the SAME `FusedCore` build+traverse pipeline (same f32
+/// WGSL) the resident stepper runs, so this measures the resident path's force error
+/// without hand-rolling a readback into it.
+fn gpu_accelerations(state: &State, eps: f64) -> Result<Vec<DVec3>, Box<dyn std::error::Error>> {
+    let mut solver = galaxy_gpu::GpuLbvhFused::new(G, eps, THETA)?;
+    let mut acc = vec![DVec3::ZERO; state.len()];
+    solver.accelerations(state, &mut acc);
+    Ok(acc)
+}
+
+/// `1h 23m 45s`-style duration, so a projected run time reads at a glance.
+fn hms(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    if s >= 3600 {
+        format!("{}h{:02}m", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{}m{:02}s", s / 60, s % 60)
+    } else {
+        format!("{s}s")
+    }
 }
 
 /// S0's measurement: the `m`-fold spiral amplitude per radial bin per snapshot,

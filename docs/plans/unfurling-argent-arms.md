@@ -245,6 +245,9 @@ at the inner radii), so this is a wave, not particles orbiting.
 **Scale finding, which doubles as the S2 answer:** 120k particles ran 2400 steps
 / 6 rotations in **28 minutes** on the CPU Barnes-Hut path. The user's chosen
 100k–200k budget is comfortably producible today, with no GPU work required.
+**Confirmed and sharpened by the S2 RESULT below** (measured ladder to 280k; the
+GPU is not merely unnecessary but *slower* above ~200k, and the real ceiling turned
+out to be frame preparation rather than the solver).
 
 ### Consequences for the rest of the plan
 
@@ -360,6 +363,185 @@ Everything below is **contingent on S0**, and S0's result may reorder it.
   wins above the crossover it lost at QUICK, memory, and snapshot I/O at this N.
   Softening `eps` must come down with N or the extra particles buy nothing —
   resolution is force resolution, not just particle count.
+
+  ### S2 RESULT (measured 2026-08-10): the solver does **not** top out in the band — frame preparation does, by an order of magnitude
+
+  Tool: `galaxy-xtask disk-scaling` (`xtask/src/main.rs`), which builds the S0 disk
+  at each rung and times a burst of real steps rather than a whole run. Ladder is
+  S0's 2:1 halo:disk split, ε = 0.02 at every rung, θ = 0.5, seed `0x00C0FFEE`;
+  bursts are 40 steps (the shipped snapshot interval), best of 2 after a warmup
+  burst; **all five rungs in one process**. Projections are the shipped `spiral`
+  cadence — 2400 steps, 61 snapshots.
+
+  | N | CPU ms/step | ns per particle-step | 2400-step run | state MB | 61 snapshots |
+  | --- | --- | --- | --- | --- | --- |
+  | 120000 | 646.25 | 5385.4 | 25m51s | 9.5 | 0.54 GB |
+  | 160000 | 925.65 | 5785.3 | 37m02s | 12.7 | 0.72 GB |
+  | 200000 | 1347.99 | 6739.9 | 53m55s | 15.8 | 0.90 GB |
+  | 240000 | 1504.16 | 6267.3 | 1h00m | 19.0 | 1.08 GB |
+  | 280000 | 1759.98 | 6285.7 | 1h10m | 22.2 | 1.26 GB |
+
+  **Read the `run` column as a floor, not as the answer to "is this
+  producible".** It is the t = 0 cost, at ε = 0.02, with no clustering. One
+  measured correction always applies: re-timing 120k on a *late-run* state
+  (S0's t = 48 snapshot) gives 729.55 ms/step against 556.72 at t = 0, a **1.31×
+  clustering factor** as the disk builds structure and the tree deepens. At 200k
+  that turns 53m55s into **~71 min**, which is the number to plan against.
+
+  **Scaling is textbook Barnes-Hut, with no knee anywhere up to 280k.** Cost per
+  particle-step is flat — 5385 → 6286 ns, a 1.17× spread across a 2.33× range in N.
+  Do **not** read the adjacent-rung exponents off this table (they come out 1.25,
+  1.68, 0.60, 1.02): the rungs are only 1.2–1.33× apart, so the ±7% run-to-run
+  noise is amplified into meaningless swings. The robust figure is end-to-end,
+  **p(120k→280k) = 1.18**, and the ordering-bias control below caps the inflation
+  from running small rungs first at 6%, giving a corrected **p ≈ 1.11** against a
+  theoretical 1.05–1.1.
+
+  **The measurement protocol had to be fixed before any of this was readable, and
+  that is the methodological finding.** 120k was measured five times and spanned
+  556.72 / 602.10 / 637.08 / 646.25 / 688.82 / 723.16 ms/step — a 1.30× spread wide
+  enough to swallow most of the effects being looked for. Isolating it:
+
+  - The three *clean, CPU-only* measurements land at 602.10 / 637.08 / 646.25 — a
+    7% band. That is the honest noise floor, and it is what the exponents above
+    are quoted against.
+  - **Ordering bias is bounded at 6%**, measured deliberately: 120k run solo gives
+    602.10, and the same 120k run *after* a 200k rung in the same process gives
+    637.08. A small-to-large ladder therefore inflates exponents, never deflates
+    them — which is why the corrected p is a *lower* bound of 1.11.
+  - The high outlier (723.16) came from the process that also ran the GPU solver.
+
+  **A "cliff" at 240k appeared, and was entirely an artifact of that GPU
+  co-residency.** The first ladder measured 240k at **2867.91** ms/step (11950 ns
+  per particle-step — double every other rung), which read as a hard scaling wall
+  just above the requested band. Re-measured CPU-only in the ladder above, the same
+  configuration costs **1504.16** ms/step (6267 ns): **1.91× apart**, and the wall
+  does not exist.
+
+  The obvious explanation — GPU buffers evicting the tree from this chip's 96 MB
+  V-cache — was tested and is **wrong**. Running 240k *alone* but still with the
+  GPU backend enabled reproduces the clean CPU number to 0.2% (1507.16 vs
+  1504.16). So GPU presence is not what did it; the artifact needed the
+  *accumulation* of three earlier rungs' resident GPU steppers in the same
+  process. The mechanism is therefore still unidentified, and the operational
+  lesson is the one that matters: **a long-lived multi-rung process drifts by up
+  to 1.9×, so a rung must be compared only against rungs measured beside it.**
+  Left unchecked this would have been written up as a scaling wall.
+
+  **Memory and snapshot I/O are non-issues at every rung.** The particle arrays top
+  out at 22.2 MB (280k); snapshot writing runs at 95–665 MB/s, so the 0.54–1.26 GB
+  of a full run costs under 0.1 min against a run measured in tens of minutes. The
+  byte-size estimator (`snapshot_file_bytes`, 79 bytes/particle over a header) was
+  checked against a real `galaxy_io` stream at every rung and matched exactly.
+
+  **What actually tops out is `renderprep`, and it is not close.** Measured with
+  the full per-snapshot prepare, on the snapshot cadence:
+
+  | N | prep per snapshot | × 61 snapshots | render | simulation, for scale |
+  | --- | --- | --- | --- | --- |
+  | 15000 | 0.7 s | 45s | 4 ms/frame → 2s | 1m45s |
+  | 60000 | 26.9 s | 27m18s | 6 ms/frame → 3s | 8m29s |
+  | 120000 | 176.2 s | **2h59m** | 6 ms/frame → 3s | 27m33s |
+
+  Frame preparation grows as **N^2.6–2.7** — *worse* than the O(N²) its algorithm
+  predicts, so extrapolation is a floor, not an estimate. At 200k the floor is
+  **≥8h17m** for 61 snapshots and the measured rate gives **~11h55m**, against a
+  simulation of under an hour. Actual image rendering is negligible at every rung
+  (seconds for the whole 481-frame movie).
+
+  The cause is known, local, and singular: `renderprep::knn_density` is a brute
+  O(N²) neighbour sum, run once per snapshot, shared by the density boost, the
+  size-by-density term, and the star-formation compression proxy. The repo already
+  contains three spatial structures that could replace it. **Not folded into S2** —
+  S2 was asked to measure where the pipeline tops out, and it has: at 100k–200k the
+  answer is the neighbour-density pass, at roughly 10× the cost of the physics.
+  Whether to fix it is a scope call, not a bug.
+
+  **The GPU answer is no, and it gets worse with N — the opposite of the reason to
+  want it.** Both rungs measured with CPU and GPU in the same process, so the
+  ratio is internal to one process; the GPU numbers also reproduce to within 0.7%
+  across two independent processes (the CPU column was the contaminated one, never
+  the GPU column).
+
+  | N | CPU ms/step | GPU ms/step | GPU speedup |
+  | --- | --- | --- | --- |
+  | 120000 | 638.22 | 411.72 | **1.55×** |
+  | 240000 | 1507.16 | 1985.54 | **0.76×** (slower) |
+
+  The GPU-resident LBVH path scales as **p ≈ 2.3** across that doubling against
+  the CPU tree's 1.11, so its advantage inverts between 120k and 240k: 55% faster
+  at the bottom of the band, 25% *slower* just above the top of it. S0's prior —
+  "producible today, with no GPU work required" — holds, and now with the stronger
+  form: GPU work would not merely be unnecessary, it would be a regression at the
+  scales S2 is about.
+
+  **This is a speed verdict, not an accuracy one — accuracy passes.** The f32 LBVH
+  field disagrees with the CPU tree by max 2.82e-2 / p99 8.31e-3 / p50 3.30e-3 at
+  120k and max 2.98e-2 / p99 6.64e-3 / p50 3.47e-3 at 240k. The right yardstick is
+  not zero but *the error the pipeline already accepts*: on this same
+  configuration the θ = 0.5 tree's own error against exact direct summation is
+  **3.3e-2**. The GPU agrees with the tree about as closely as the tree agrees
+  with the truth, and typically 10× closer than that. So if the GPU path is ever
+  wanted for a reason other than speed, f32 is not what blocks it.
+
+  `isolated-disk --gpu` (added by S2 so the f32 question is answerable through a
+  whole run, not a one-shot force diff) was **exercised once end-to-end** at 15k
+  against a matched CPU control: GPU peak 4.8× / 78% retention, CPU peak 4.3× /
+  83%. That discharges a committed-but-never-run code path — it is **not** offered
+  as an accuracy verdict, because 15k arm amplitude is shot-noise dominated (S1's
+  15k QUICK gave 5.3× and S0's gave 6.4× for the *same* configuration, so
+  run-to-run scatter at this N already exceeds any plausible f32 effect). The
+  force-agreement numbers above are what carry the accuracy claim.
+
+  **Softening: ε can come down with N as the plan requires, and the cadence
+  survives it — no re-calibration needed.** This was the one item that could have
+  invalidated every run-time number above, since S0's 400 steps/rotation was
+  calibrated at ε = 0.02 and a tighter softening tightens the stable step.
+  Measured three independent ways at 200k, with ε = 0.016869 (= 0.02·(120k/N)^⅓,
+  the N^(−1/3) scaling, `eps_for_n`):
+
+  1. **Stable step tightens 9.5%.** The limiting per-particle
+     `dt = η·√(ε/|a|)` goes 1.3279e-1 → 1.2128e-1 (`grav-rung-spread` on the same
+     200k state at both ε). That is essentially the √ε the theory predicts (8.9%),
+     which incidentally proves the tightest particle is *not* softening-dominated.
+  2. **Energy drift degrades 9.7%** — worst excursion −4.33e-4 → −4.75e-4, settled
+     −1.25e-4 → −1.31e-4 over 2 rotations at 400 steps/rotation. Both are
+     **bounded and oscillating, not climbing**, which is the leapfrog signature and
+     the criterion S0 used. For scale, the cadence S0 *rejected* (100
+     steps/rotation) showed +1.8e-2 climbing monotonically — both runs here sit
+     ~40× below that.
+  3. **The spiral is unchanged.** Peak A₂ 9.5× the noise floor at ε = 0.02 vs
+     **9.6×** at ε = 0.016869, 90% retention in both.
+
+  The two costs agreeing at ~9.5% from independent measurements (accelerations vs
+  energy) is the cross-check. And S0 left ~4× headroom at 400 steps/rotation (100
+  failed, 400 succeeded, 1600 bought nothing), so a 10% tightening is absorbed
+  without spending a step. **Recommendation: scale ε, keep the cadence.**
+
+  | N | ε = 0.02·(120k/N)^⅓ |
+  | --- | --- |
+  | 120000 | 0.02 (anchor, S0's value) |
+  | 160000 | 0.0182 |
+  | 200000 | 0.0169 |
+  | 280000 | 0.0151 |
+
+  ### S2 verdict
+
+  **100k–200k is producible on the CPU today, and the softening scales into it for
+  free.** At 200k: ~54 min of stepping at t = 0, **~71 min** once late-time
+  clustering is counted, ε = 0.0169, cadence unchanged at 400 steps/rotation. The
+  solver is not the constraint and neither is memory or I/O.
+
+  Two things did **not** go the way the milestone anticipated:
+
+  - **The GPU does not win above a crossover — it loses one.** 1.55× ahead at 120k,
+    0.76× (slower) at 240k, because it scales at p ≈ 2.3 against the CPU's 1.11.
+  - **The ceiling is `renderprep`, not the physics**, by roughly 10× at 120k and
+    widening as N^2.6–2.7. Producing a *movie* at 200k is an 8–12 hour frame-prep
+    job attached to a 1-hour simulation. Fixing that is the single highest-value
+    piece of work this measurement uncovered, and it is one brute O(N²) loop with
+    three existing spatial structures in-repo that could replace it.
+
 - **S3 — blue arms via star formation.** The chain exists (`natal-ember-forge`
   S1–S6, `[look.age]`) but is tuned to a *sprinkle*: `gasrich-sf` forms **329
   stars** over an entire merger. Blue arms need newborns to be a visually

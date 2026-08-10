@@ -916,7 +916,11 @@ pub fn shot_noise_floor(n: usize) -> f64 {
 ///   same-signed; uncorrelated noise re-randomizes it every snapshot. This is the
 ///   discriminator that separates "a pattern" from "structure above the floor."
 pub fn phase_delta(a: f64, b: f64, m: u32) -> f64 {
-    todo!("S0: fold-aware signed phase difference")
+    let period = TAU / m.max(1) as f64;
+    let half = 0.5 * period;
+    // rem_euclid lands in [0, period); shifting in by a half period and back out
+    // re-centres that window on zero, yielding the smallest representative.
+    (b - a + half).rem_euclid(period) - half
 }
 
 /// One radial bin's spiral + kinematic diagnostics (S0). The spiral verdict reads

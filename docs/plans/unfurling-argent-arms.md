@@ -173,40 +173,76 @@ A side benefit worth keeping: the measured Q at t = 0 comes out at 1.0–1.3
 against the IC's `Q₀ = 1.2` — an independent check that `toomre_q_profile`'s
 estimator is sound, using the IC's own target as the oracle.
 
-### S0 N-LADDER (measured 2026-08-10, in progress): heating falls with N, and what grows is a BAR
+### S0 RESULT (measured 2026-08-10): **GO** — a barred spiral forms, and it tightens with N
 
 All rungs: disk mass 0.4 vs unit Plummer halo, Q₀ = 1.2, ε = 0.02, 400
 steps/rotation, **6 rotations** at R = 2R_d, same seed. Energy drift stays flat
 at ~−5e-4 (no monotonic climb) at every rung, so the integrator is not in play.
 
-| N (disk + halo) | σ_R at t = 48 | peak A₂/floor | late-run | retention |
-| --- | --- | --- | --- | --- |
-| 6k (2k + 4k) | 0.279 | 4.4× | 3.0× | 66% |
-| 15k (5k + 10k) | 0.250 | 6.4× | 4.8× | 75% |
-| 60k (20k + 40k) | *pending* | | | |
+| N (disk + halo) | σ_R at t = 48 | peak A₂/floor | late-run | retention | wall clock |
+| --- | --- | --- | --- | --- | --- |
+| 6k (2k + 4k) | 0.279 | 4.4× | 3.0× | 66% | 266 s |
+| 15k (5k + 10k) | 0.250 | 6.4× | 4.8× | 75% | 255 s |
+| 60k (20k + 40k) | 0.244 | 11.8× | 7.8× | 66% | ~20 min |
+| 120k (40k + 80k) | 0.233 | **14.4×** | **12.3×** | 85% | **28 min** |
 
-Two things are already clear:
+**The criterion, as written before the run, is met**: A₂ rises to many times the
+shot-noise floor and is still there at the end — 14.4× peak, 12.3× late-run
+mean, 85% retention, over the full **6 rotations** (the plan asked for ≥5; that
+was not shaved). Every rung's energy drift is flat at ~5e-4 with no monotonic
+climb, so the integrator is not manufacturing any of this.
 
-1. **Heating does fall with N**, as two-body relaxation (∝ 1/N) predicts — the
-   2k-disk run reached σ_R ≈ 0.24 in *two* rotations, the 5k-disk run took
-   *six*. The amplitude simultaneously strengthens and holds better (4.4× → 6.4×
-   peak, 66% → 75% retention). So this is not the "arms cannot grow through halo
-   noise" dead end, and the external-potential precondition is not (yet) forced.
-2. **What is growing is a bar, not spiral arms.** This is the phase column doing
-   the job it was built for. At t = 24 the inner four bins sit at phase ≈ 2.6,
-   2.66, 2.60, 2.67; at t = 48 the bins at R = 0.22/0.37/0.51 read 0.186/0.175/
-   3.131 (≈ 0 once folded into [0, π)). **Constant phase across radius = a bar.**
-   The peak amplitude also sits at R = 0.22, inside one scale length. Meanwhile
-   the outer disk heats to Q ≈ 2.5–3.5 and its amplitudes fall to 0.9–1.4× the
-   floor — i.e. non-detections. The disk is making a bar and heating its
-   outskirts out of the amplifying regime.
+**1. Heating flattens with N — it does not vanish.** σ_R goes 0.279 → 0.250 →
+0.244 → 0.233. That is a decelerating trend, *not* the 1/N falloff pure two-body
+relaxation would give, and the outer disk (R ≳ 1.4) still reaches Q ≈ 3.2 at
+every rung. **More particles will not fix the outer disk.** That is the honest
+read, and it is what makes the levers below matter for S3/S4 rather than being
+optional polish.
 
-A bar is not itself a failure — the Milky Way is barred, and an SBbc reads as bar
-*plus* arms. But bar-only is not the ask, so the open question is whether a
-better-resolved outer disk stays cool enough to carry winding-phase structure
-above its floor.
+**2. The morphology resolves with N: bar at 15k → barred spiral at 120k.** This
+is the phase machinery doing the job it was built for, and it needed
+[`phase_delta`] to be trustworthy — comparing folded phases by eye lets the same
+profile be called either way, depending on which wraps the reader silently
+allows.
 
-If it does not, the levers (in preference order, none of them yet run) are:
+- **15k, t = 48**: R = 0.22/0.37/0.51 read phase 0.186/0.175/3.131 (≈ 0 folded)
+  — flat across radius, i.e. **a bar**, with the outer disk at 0.9–1.4× floor
+  (non-detections).
+- **60k, t = 48**: the inner structure sweeps, but barely — Δφ per bin +0.073,
+  +0.094, +0.145, +0.163, totalling 0.475 rad over ΔR = 0.44. That is
+  `R·dφ/dR ≈ 0.44` ⇒ pitch ≈ **66°**: nearly radial, a slightly-swept bar rather
+  than an arm.
+- **120k, t = 48**: detections now run continuously from R = 0.07 to 1.24 at
+  3.6–13.0× floor (at 60k they collapsed to ~2× beyond R = 0.66). The phase runs
+  2.304 → 2.514 → 2.616 across R = 0.22–0.51 (flat: **the bar**), then sweeps
+  2.616 → 1.480 across R = 0.51–1.24 — 1.22 rad over ΔR = 1.02, i.e.
+  `R·dφ/dR ≈ 1.04` ⇒ pitch ≈ **44°**. **A bar with trailing arms off its ends.**
+
+So the winding tightens monotonically with resolution (66° → 44°) while the
+detected structure extends much further out. 44° is still open — flocculent, not
+a tight grand design — but it is a genuine spiral, and it is exactly the SBbc
+morphology the Milky Way has.
+
+**3. It is a coherent rotating pattern, not structure-shaped noise.** The
+discriminator is phase advance at *fixed* radius between consecutive snapshots: a
+real pattern rotates steadily, noise re-randomizes. At 120k **all 12 radial bins
+show a same-signed advance** in a narrow band (0.53–1.06 rad/snapshot), with
+|mean|/scatter up to 4.55 over 11–20 qualifying pairs each. Noise would give
+mean ≈ 0 with random signs. The advance also varies far less with radius than
+*material* rotation would (which spans ~2× across this range and would wrap sign
+at the inner radii), so this is a wave, not particles orbiting.
+
+**Scale finding, which doubles as the S2 answer:** 120k particles ran 2400 steps
+/ 6 rotations in **28 minutes** on the CPU Barnes-Hut path. The user's chosen
+100k–200k budget is comfortably producible today, with no GPU work required.
+
+### Consequences for the rest of the plan
+
+The precondition is discharged: arms grow, persist, strengthen and tighten with
+N, and no analytic-external-potential work is forced. What S0 *also* establishes
+is that a stars-only isolated disk gives a **bar-dominated, open-pitch,
+flocculent** spiral whose outer disk heats out regardless of N. Tightening that
+toward the ask is the next scope call — the levers are:
 
 - **A cuspy halo or a central bulge.** The shipped `Plummer` halo is CORED, and
   cored halos are strongly bar-unstable; a central mass concentration raises an
@@ -223,12 +259,17 @@ If it does not, the levers (in preference order, none of them yet run) are:
 - **Lower disk fraction** — weakens the bar, but weakens the arms too. A last
   resort.
 
-**If it fails:** the honest answer is *"this needs an analytic external-potential
-term first."* That is a bounded, nameable piece of work (a `ForceSolver` that
-adds a closed-form halo `g` — the IC already computes exactly this analytic `g`
-for its rotation curve, so the physics is written and only needs wiring into the
-force path). Naming it as a precondition is a fine outcome for S0. It is *not*
-a reason to silently fall back to the companion-driven route the user declined.
+None of these were run: the S0 question was "can arms grow," and it is answered.
+Which lever to spend on is a scope decision that belongs to the user *with these
+numbers in hand*, not a default to be picked here.
+
+**(Pre-run contingency, retained for the record — not triggered.)** Had S0
+failed, the honest answer would have been *"this needs an analytic
+external-potential term first"* — a bounded, nameable piece of work (a
+`ForceSolver` adding a closed-form halo `g`; the IC already computes exactly that
+`g` for its rotation curve, so the physics is written and only needs wiring into
+the force path). It would *not* have been a reason to silently fall back to the
+companion-driven route the user declined.
 
 **Where the code goes:** the pure, testable analysis in `xtask/src/lib.rs` and
 the CLI reporter in `xtask/src/main.rs`, consuming a snapshot directory —

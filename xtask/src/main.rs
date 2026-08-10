@@ -2168,7 +2168,7 @@ fn arm_strength_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         let profile = galaxy_xtask::arm_profile(&s, &sel, m, bins, r_max);
         let q = galaxy_xtask::toomre_q_profile(&profile, G);
         println!(
-            "\n  --- t = {:.2} ({}) ---\n  {:>7} {:>7} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>7}",
+            "\n  --- t = {:.2} ({}) ---\n  {:>7} {:>7} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>7}",
             s.time,
             rows[i]
                 .file
@@ -2181,27 +2181,117 @@ fn arm_strength_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "floor",
             "A/floor",
             "phase",
+            "d_phi",
             "sig_R",
             "Sigma",
             "Q"
         );
+        let mut prev: Option<&galaxy_xtask::ArmBin> = None;
         for (b, qq) in profile.iter().zip(&q) {
             let ratio = if b.noise_floor > 0.0 {
                 b.amplitude / b.noise_floor
             } else {
                 f64::NAN
             };
+            // Fold-aware winding from the previous bin: ~0 at every radius is a
+            // BAR, a consistent single sign is a spiral. Reading the folded
+            // `phase` column by eye instead would let either call be made.
+            let d_phi = match prev {
+                Some(p) if p.count > 0 && b.count > 0 => {
+                    galaxy_xtask::phase_delta(p.phase, b.phase, m)
+                }
+                _ => f64::NAN,
+            };
             println!(
-                "  {:>7.3} {:>7} {:>8.4} {:>8.4} {:>8.1} {:>8.3} {:>8.4} {:>8.4} {:>7.2}",
+                "  {:>7.3} {:>7} {:>8.4} {:>8.4} {:>8.1} {:>8.3} {:>8.3} {:>8.4} {:>8.4} {:>7.2}",
                 0.5 * (b.r_lo + b.r_hi),
                 b.count,
                 b.amplitude,
                 b.noise_floor,
                 ratio,
                 b.phase,
+                d_phi,
                 b.sigma_r,
                 b.surface_density,
                 qq,
+            );
+            prev = Some(b);
+        }
+    }
+
+    // Temporal coherence: the discriminator between a PATTERN and mere structure
+    // above the floor. A real spiral/bar rotates at a roughly steady pattern
+    // speed, so at fixed radius the phase advances smoothly snapshot to snapshot;
+    // uncorrelated noise re-randomizes it. Reported per bin as the mean advance
+    // and its scatter, restricted to snapshots where the bin is actually a
+    // detection — an advance measured on a noise bin is itself noise.
+    if rows.len() > 3 {
+        const DETECT: f64 = 2.0; // the plan's non-detection threshold
+        let mut phases: Vec<Vec<Option<f64>>> = Vec::new();
+        let mut times: Vec<f64> = Vec::new();
+        for f in &files {
+            let (_, s) = galaxy_io::read_file(f)?;
+            let sel = disk_of(&s);
+            times.push(s.time);
+            phases.push(
+                galaxy_xtask::arm_profile(&s, &sel, m, bins, r_max)
+                    .iter()
+                    .map(|b| {
+                        (b.count > 0
+                            && b.noise_floor > 0.0
+                            && b.amplitude / b.noise_floor >= DETECT)
+                            .then_some(b.phase)
+                    })
+                    .collect(),
+            );
+        }
+        println!(
+            "\n  PATTERN COHERENCE (m = {m}): phase advance per snapshot at FIXED radius,\n\
+             \x20 over consecutive pairs where BOTH snapshots detect (A/floor >= {DETECT:.0}).\n\
+             \x20 A pattern rotates steadily => |mean| large vs its scatter. Noise => mean ~ 0,\n\
+             \x20 scatter ~ the full +-pi/m range ({:.2}).\n\
+             \x20 {:>7} {:>7} {:>10} {:>10} {:>10}",
+            std::f64::consts::PI / m as f64,
+            "R",
+            "pairs",
+            "mean dphi",
+            "scatter",
+            "|mean|/sc"
+        );
+        for k in 0..bins {
+            let deltas: Vec<f64> = (1..phases.len())
+                .filter_map(|t| match (phases[t - 1][k], phases[t][k]) {
+                    (Some(a), Some(b)) => Some(galaxy_xtask::phase_delta(a, b, m)),
+                    _ => None,
+                })
+                .collect();
+            let detections = phases.iter().filter(|p| p[k].is_some()).count();
+            if deltas.len() < 3 {
+                // Printed, not skipped: "this bin was rarely a detection" is
+                // itself the finding, and a silently omitted row reads as if the
+                // bin were never measured.
+                println!(
+                    "  {:>7.3} {:>7} {:>10} {:>10} {:>10}   ({detections}/{} snapshots detect)",
+                    (k as f64 + 0.5) * r_max / bins as f64,
+                    deltas.len(),
+                    "-",
+                    "-",
+                    "-",
+                    phases.len(),
+                );
+                continue;
+            }
+            let mean = deltas.iter().sum::<f64>() / deltas.len() as f64;
+            let scatter = (deltas.iter().map(|d| (d - mean).powi(2)).sum::<f64>()
+                / deltas.len() as f64)
+                .sqrt();
+            println!(
+                "  {:>7.3} {:>7} {:>10.4} {:>10.4} {:>10.2}",
+                (k as f64 + 0.5) * r_max / bins as f64,
+                deltas.len(),
+                mean,
+                scatter,
+                mean.abs() / scatter.max(f64::MIN_POSITIVE),
             );
         }
     }

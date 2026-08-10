@@ -94,8 +94,9 @@ use galaxy_xtask::spec::{
 use galaxy_xtask::{
     accel_max_rel_vs_direct, framing_radius, parse_movie_args, parse_regrade_args, per_frame_radii,
     per_particle_grav_dt, rung_spread, ColorModeArg, DispersionPalette, ScenarioArg,
-    AMDAHL_GASRICH_PERICENTER, DEFAULT_BLOOM_LEVELS, DEFAULT_BLOOM_RADIUS, DENSITY_K, G, THETA,
-    W_HYDRO_DROP_FINEST,
+    AMDAHL_GASRICH_PERICENTER, DEFAULT_BLOOM_LEVELS, DEFAULT_BLOOM_RADIUS, DENSITY_K,
+    DENSITY_STRENGTH, FRAME_H, FRAME_W, G, PEAK_BRIGHTNESS, SIZE_MAX_FRAC, SIZE_MIN_FRAC,
+    SUBFRAMES, THETA, W_HYDRO_DROP_FINEST,
 };
 use glam::Vec3;
 
@@ -1810,11 +1811,12 @@ fn report_grav_snapshot(
 ///
 /// Usage: `isolated-disk <out_dir> [--n-disk N] [--n-halo N] [--disk-mass M]
 /// [--halo-mass M] [--halo-scale A] [--scale-length RD] [--q Q] [--rotations R]
-/// [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S]`.
+/// [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S] [--gpu]`.
 fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     const USAGE: &str = "usage: isolated-disk <out_dir> [--n-disk N] [--n-halo N] \
          [--disk-mass M] [--halo-mass M] [--halo-scale A] [--scale-length RD] [--q Q] \
-         [--rotations R] [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S]";
+         [--rotations R] [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S] \
+         [--gpu]";
     let mut out: Option<PathBuf> = None;
     let (mut n_disk, mut n_halo) = (20_000_usize, 40_000_usize);
     // A near-maximal disk: the arms' energy source. The shipped presets' 0.15 is
@@ -1827,6 +1829,10 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     // ε = 0.05 there would smear the very structure being looked for.
     let mut eps = 0.02_f64;
     let mut seed = 0x00C0_FFEE_u64;
+    // S2: run the same loop on the GPU LBVH solver instead of Barnes-Hut. The point
+    // is the f32 accuracy verdict (does it grow the same arms?), which only a whole
+    // run measured by `arm-strength` can give.
+    let mut use_gpu = false;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1855,6 +1861,7 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
             "--snapshots" => num!("--snapshots", snapshots),
             "--eps" => num!("--eps", eps),
             "--seed" => num!("--seed", seed),
+            "--gpu" => use_gpu = true,
             other if out.is_none() => out = Some(PathBuf::from(other)),
             other => return Err(format!("unexpected argument `{other}`\n{USAGE}").into()),
         }
@@ -1926,7 +1933,21 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     std::fs::create_dir_all(&out)?;
     let mut sink = galaxy_sim::DirectorySink::new(&out)?;
     let t0 = std::time::Instant::now();
-    let summary = galaxy_sim::run(&mut state, &mut solver, &mut integ, &bg, &cfg, &mut sink)?;
+    // S2 added `--gpu`: run the SAME `galaxy_sim::run` loop with the GPU LBVH force
+    // solver swapped in for Barnes-Hut. This is what makes the GPU backend's accuracy
+    // ANSWERABLE — an f32 force field can only be judged by whether it grows the same
+    // arms, which needs a whole run through `arm-strength`, not a one-shot force
+    // comparison. `GpuLbvhFused` shares its `FusedCore` build+traverse (the same f32
+    // WGSL) with the resident stepper `disk-scaling` times, so the accuracy verdict
+    // transfers to both; what does NOT transfer is the SPEED (this wrapper pays an
+    // upload + readback per force evaluation — residency is exactly what it lacks).
+    // The shipped movie pipeline is untouched: it still hardcodes CPU for gas-free.
+    let summary = if use_gpu {
+        let mut gpu = galaxy_gpu::GpuLbvhFused::new(G, eps, THETA)?;
+        galaxy_sim::run(&mut state, &mut gpu, &mut integ, &bg, &cfg, &mut sink)?
+    } else {
+        galaxy_sim::run(&mut state, &mut solver, &mut integ, &bg, &cfg, &mut sink)?
+    };
     println!(
         "ran {} steps to t = {:.3} ({} snapshots) in {:.1} s\n\
          next: galaxy-xtask arm-strength {}",
@@ -2002,6 +2023,7 @@ fn disk_scaling_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut eps = 0.02_f64;
     let mut eps_scaled = false;
     let mut gpu = false;
+    let mut render_probe = false;
     // The O(N²) oracle is affordable only at the low rungs; 20k ⇒ 4×10⁸ pairs.
     let mut direct_cap = 20_000_usize;
     let mut from: Option<PathBuf> = None;
@@ -2039,6 +2061,7 @@ fn disk_scaling_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "--eps" => num!("--eps", eps),
             "--eps-scaled" => eps_scaled = true,
             "--gpu" => gpu = true,
+            "--render-probe" => render_probe = true,
             "--direct-cap" => num!("--direct-cap", direct_cap),
             "--from" => from = Some(PathBuf::from(val("--from")?)),
             "--io-probe" => io_probe = Some(PathBuf::from(val("--io-probe")?)),
@@ -2224,6 +2247,21 @@ fn disk_scaling_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 secs * snapshots as f64 / 60.0,
             );
             std::fs::remove_file(&path)?;
+        }
+
+        if render_probe {
+            let (prep_secs, frame_secs, splats) = probe_render_cost(&state, eps_n)?;
+            // The movie is `subframes` interpolated frames per snapshot interval
+            // (M6c), so prep runs per SNAPSHOT and render runs per FRAME.
+            let frames = galaxy_xtask::movie_frame_count(snapshots, SUBFRAMES);
+            println!(
+                "      render-probe: prep {:.1} s/snapshot × {snapshots} = {}   \
+                 render {:.0} ms/frame × {frames} = {}   ({splats} splats)",
+                prep_secs,
+                hms(prep_secs * snapshots as f64),
+                frame_secs * 1e3,
+                hms(frame_secs * frames as f64),
+            );
         }
 
         cpu_costs.push(cpu);
@@ -2455,6 +2493,71 @@ fn time_gpu_step(
         n: state.len(),
         per_step_secs: best,
     })
+}
+
+/// The OTHER half of a showpiece's cost, which S0's sim-only 28 min does not
+/// contain: `(renderprep seconds per snapshot, render seconds per frame, splats)`.
+///
+/// The prep number is the one that scales badly. `renderprep::knn_density` is a
+/// brute O(N²) k-th-nearest-neighbour pass — deliberately, as the reference oracle —
+/// and the movie pipeline runs it once per snapshot (shared between the density
+/// boost, size-by-density and the SF compression proxy, which is why it is timed
+/// with all three ON: they cost one pass, not three). Quadrupling N therefore
+/// multiplies prep by ~16 while the sim only doubles.
+///
+/// The render number is per FRAME, not per snapshot: M6c Hermite-upsamples
+/// [`SUBFRAMES`] in-betweens per interval, so a 61-snapshot movie draws 481 frames.
+/// Splatting is O(N × splat area), so it scales close to linearly in N.
+///
+/// The look knobs here are the pipeline's cost-relevant ones, not a scenario's
+/// aesthetic ones: what sets the price is *which passes run*, not what colors they
+/// produce. Frames are rendered at the full [`FRAME_W`]×[`FRAME_H`], since a probe
+/// at QUICK's 640×360 would under-report the fill cost 4×.
+fn probe_render_cost(
+    state: &State,
+    eps: f64,
+) -> Result<(f64, f64, usize), Box<dyn std::error::Error>> {
+    let prep = PrepConfig {
+        palette: vec![[0.05, 0.035, 0.025], [1.0, 0.72, 0.45]],
+        brightness_per_mass: PEAK_BRIGHTNESS,
+        size: 0.12,
+        density: Some(galaxy_renderprep::DensityColoring {
+            k: DENSITY_K,
+            softening: eps,
+            strength: DENSITY_STRENGTH,
+        }),
+        size_by_density: Some(galaxy_renderprep::SizeByDensity {
+            k: DENSITY_K,
+            softening: eps,
+            min_frac: SIZE_MIN_FRAC,
+            max_frac: SIZE_MAX_FRAC,
+        }),
+        ..PrepConfig::default()
+    };
+    let t = std::time::Instant::now();
+    let frame = prepare(state, &prep);
+    let prep_secs = t.elapsed().as_secs_f64();
+
+    let rcfg = RenderConfig {
+        width: FRAME_W,
+        height: FRAME_H,
+        falloff: FALLOFF,
+        ..RenderConfig::default()
+    };
+    let (bmin, bmax) = frame.bounds();
+    let camera = Camera::frame_bounds(
+        bmin,
+        bmax,
+        Vec3::NEG_Z,
+        Vec3::Y,
+        DEFAULT_MARGIN,
+        rcfg.aspect(),
+    );
+    let renderer = Renderer::new()?;
+    renderer.render_frame(&frame, &camera, &rcfg)?; // warmup: device, pipelines
+    let t = std::time::Instant::now();
+    renderer.render_frame(&frame, &camera, &rcfg)?;
+    Ok((prep_secs, t.elapsed().as_secs_f64(), frame.len()))
 }
 
 /// The GPU force field for the accuracy check, via [`galaxy_gpu::GpuLbvhFused`] — the

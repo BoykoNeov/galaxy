@@ -1,0 +1,101 @@
+# S1 (docs/plans/unfurling-argent-arms.md): a SINGLE big disk galaxy that grows its
+# own spiral arms — no companion, no orbit. Every other preset here is a two-galaxy
+# encounter whose disks are deliberately built NOT to have spiral structure; this one
+# inverts that on the two knobs that suppress it.
+#
+# PROVENANCE: these are S0's measured go/no-go parameters, lifted verbatim from the
+# 120k rung that returned GO (arm amplitude 14.4x the shot-noise floor at peak, 12.3x
+# late-run, 85% retention over 6 rotations; a flat-phase BAR over R = 0.22-0.51 with a
+# trailing sweep outside it => the SBbc morphology the Milky Way has). Nothing here is
+# re-derived — re-deriving would un-anchor this preset from the run that justified it.
+#
+#   * disk_mass 0.4 against a unit halo — NEAR-MAXIMAL. The shipped `disk`/`gasrich`
+#     presets use 0.15, documented in ic/src/disk.rs as *the stabilization mechanism*
+#     (the halo dominates the rotation curve and the disk rides along as a passive
+#     tracer). Arms need the disk to carry its own gravity.
+#   * toomre_q 1.2 — COOL. The encounter presets use 1.5 to suppress fragmentation
+#     over one passage; swing amplification needs Q ~ 1.0-1.5.
+#   * eps 0.02 — resolution-scaled. The 0.05 the 17k presets use would smear exactly
+#     the structure this scenario exists to show.
+#   * dt 0.02 with T_orb = 8.011 at R = 2R_d => ~400 steps/rotation, which S0 MEASURED
+#     as converged: refining 16x (100 -> 400 -> 1600 steps/rotation) moved the energy
+#     drift 1.8e-2 -> 1.8e-4 -> -3.2e-4 while sigma_R was unchanged (0.2495/0.2479/
+#     0.2404). That is the check that separates real heating from an integrator
+#     heating itself — and it is why dt is not a free knob here.
+#   * n_steps 2400 => T = 48 = 6 rotations at R = 2R_d. The plan's success criterion
+#     was ">= 5 rotations"; S0 ran 6 and the arms were still there at the end.
+#
+# HONEST EXPECTATION: the arms are RECURRENT TRANSIENTS, not a frozen grand design —
+# S0 measured the pitch angle varying snapshot to snapshot (~32 deg at t=36, ~44 deg
+# at t=48) around a coherent rotating pattern (all 12 radial bins advancing same-signed
+# at 0.53-1.06 rad/snapshot). That is what an isolated N-body disk does. Also measured:
+# the outer disk (R >~ 1.4) heats to Q ~ 3.2 at EVERY particle count, so more particles
+# will not sharpen it — gas (S3) is the lever that resists that heating, not N.
+#
+# LOOK KNOBS ARE PROVISIONAL. palette/ramps/rig/frame_percentile/splat_size are S4's
+# job (the hero render); they are set here only so the pipeline runs end-to-end. In
+# particular `frame_percentile` has to reach past the halo: two thirds of the particles
+# are a Plummer sphere with an unbounded tail while the disk stops at r_max = 2.0, so a
+# percentile tuned on an encounter would frame a small bright disk in a large empty
+# field. 0.85 is the fraction that lands the frame near r ~ 2.2 (the whole disk plus a
+# little halo), checked against a QUICK render — not a physics number.
+
+name = "spiral"
+seed = 0x00C0_FFEE # S0's seed — the realization every number above was measured on
+
+[model]
+kind = "disk-plummer-single"
+
+# The one galaxy. No `[model.galaxy1]`/`[model.galaxy2]`, and no `[orbit]`: there is
+# nothing to orbit. Spin orientation is deliberately absent too — `inclination_deg` /
+# `argument_deg` are defined RELATIVE TO THE ORBITAL PLANE, which does not exist here;
+# the viewing angle lives in `[rig]`.
+[model.galaxy]
+disk_mass = 0.4 # near-maximal (vs the encounter presets' submaximal 0.15)
+scale_length = 0.5
+hz_frac = 0.1
+rmax_frac = 4.0 # r_max = 2.0
+toomre_q = 1.2  # cool enough to swing-amplify
+halo = { mass = 1.0, scale = 1.0 }
+
+# The 120k GO rung: 40k disk + 80k halo, measured at 28 min on the CPU Barnes-Hut path.
+# S2 is where this gets a real timing/scaling pass (and where eps must come down with N
+# — more particles buy nothing if the force resolution does not follow).
+[model.counts.full]
+halo = 80000
+disk = 40000
+
+# S0's 15k rung: enough to show the bar, cheap enough to preview.
+[model.counts.quick]
+halo = 10000
+disk = 5000
+
+[sim]
+dt = 0.02          # T_orb/400.6 at R = 2R_d — S0's measured-converged cadence
+n_steps = 2400     # T = 48 = 6 rotations
+snapshot_every = 40 # -> 61 snapshots, the house cadence
+eps = 0.02
+
+[look]
+splat_size = 0.12
+max_splat_px = 2.0
+frame_percentile = 0.85 # reaches past the halo to hold the whole disk (see header)
+# Two progenitors, not four: halo (dark, dim) and disk (luminous).
+palette = [[0.05, 0.035, 0.025], [1.0, 0.72, 0.45]]
+sf_progenitors = [1] # only the disk is luminous
+
+[[look.ramps]]
+inner = [0.05, 0.035, 0.025]
+outer = [0.05, 0.035, 0.025]
+
+[[look.ramps]]
+inner = [1.0, 0.35, 0.1]
+outer = [0.55, 0.75, 1.0]
+
+# Near face-on, easing to a slight tilt: arms are a face-on structure, and the small
+# tilt keeps it from reading as a flat graphic.
+[rig]
+kind = "orbit-tilt"
+azimuth_deg = [-30.0, 30.0]
+tilt_deg = [10.0, 30.0]
+window = 6

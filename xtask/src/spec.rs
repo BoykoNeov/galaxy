@@ -46,8 +46,13 @@ pub struct ScenarioSpec {
     pub seed: u64,
     /// Galaxy models, orientations, and particle counts.
     pub model: ModelSpec,
-    /// The two-body Kepler encounter of the galaxy COMs.
-    pub orbit: OrbitSpec,
+    /// The two-body Kepler encounter of the galaxy COMs. **Present iff the model
+    /// is a two-galaxy kind** (S1, unfurling-argent-arms): a single-galaxy model
+    /// has nothing to orbit, so an `[orbit]` there is a dead knob and is rejected
+    /// loud — and a pair model that omits it is rejected too, rather than silently
+    /// defaulting to some orbit nobody wrote.
+    #[serde(default)]
+    pub orbit: Option<OrbitSpec>,
     /// Integrator timing, snapshot cadence, and force softening.
     pub sim: SimSpec,
     /// Splat look: palette, ramps, SF mask, framing percentile.
@@ -122,6 +127,19 @@ pub enum ModelSpec {
         galaxy1: DiskGalaxySpec<NfwSpec>,
         galaxy2: DiskGalaxySpec<NfwSpec>,
         counts: Counts<DiskCounts>,
+    },
+    /// ONE exponential disk in a live Plummer halo (`ExponentialDisk`) — no
+    /// companion, no `[orbit]` (S1, unfurling-argent-arms). The scenario kind for
+    /// a self-gravitating disk that grows its own spiral arms, which S0 measured
+    /// as a GO before this existed. Two progenitors (halo 0, disk 1), so the
+    /// palette/ramp length rule halves. Gas-free in v1: gas is S3's subject and
+    /// arrives with its own tests (a gas-rich single disk would silently touch
+    /// four `disk-plummer`-shaped predicates — `[look.gas]`-iff-gas,
+    /// SF-needs-gas, `sound_speed`/`gas_look` gating, and the gas progenitor tag
+    /// against a 2-entry palette).
+    DiskPlummerSingle {
+        galaxy: DiskGalaxySpec<PlummerSpec>,
+        counts: Counts<SingleDiskCounts>,
     },
     /// Two truncated-NFW halos, no disks (`NfwCollision`) — spherical, so no
     /// spin-orbit orientation exists.
@@ -243,6 +261,22 @@ impl DiskCounts {
     /// Total particle count (gas counts are 0 for a gas-free encounter).
     pub fn total(&self) -> usize {
         self.halo1 + self.disk1 + self.halo2 + self.disk2 + self.gas1 + self.gas2
+    }
+}
+
+/// Particle counts for a single disk galaxy (two species: halo + disk). Gas-free
+/// — the single-galaxy kind rejects `[model.gas]` in v1 (S1).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SingleDiskCounts {
+    pub halo: usize,
+    pub disk: usize,
+}
+
+impl SingleDiskCounts {
+    /// Total particle count.
+    pub fn total(&self) -> usize {
+        self.halo + self.disk
     }
 }
 
@@ -678,6 +712,8 @@ impl TryFrom<ModelTable> for ModelSpec {
                 counts: field(t.counts, "counts")?,
                 gas: t.gas.map(|v| field(v, "gas")).transpose()?,
             }),
+            // S1 (unfurling-argent-arms): the single-galaxy kind.
+            "disk-plummer-single" => todo!("S1: single-galaxy model kind"),
             "disk-nfw" => {
                 no_gas_for("disk-nfw")?;
                 Ok(ModelSpec::DiskNfw {
@@ -695,7 +731,7 @@ impl TryFrom<ModelTable> for ModelSpec {
                 })
             }
             other => Err(format!(
-                "unknown model kind `{other}` (disk-plummer|disk-nfw|nfw-merger)"
+                "unknown model kind `{other}` (disk-plummer|disk-plummer-single|disk-nfw|nfw-merger)"
             )),
         }
     }
@@ -785,6 +821,7 @@ pub const PRESETS: &[(&str, &str)] = &[
         include_str!("../scenarios/gasrich-adiabatic.toml"),
     ),
     ("gasrich-sf", include_str!("../scenarios/gasrich-sf.toml")),
+    ("spiral", include_str!("../scenarios/spiral.toml")),
 ];
 
 /// Look up a checked-in preset's toml text by canonical name.
@@ -863,6 +900,7 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
             }
             4 // gas is not a splat, so the palette stays 4 stellar progenitors
         }
+        ModelSpec::DiskPlummerSingle { .. } => todo!("S1: single-galaxy validation"),
         ModelSpec::DiskNfw {
             galaxy1,
             galaxy2,
@@ -900,7 +938,7 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
         eccentricity: e,
         pericenter: peri,
         separation: sep,
-    } = s.orbit;
+    } = s.orbit.ok_or("scenario needs an [orbit] table")?;
     positive(e, "orbit eccentricity")?;
     positive(peri, "orbit pericenter")?;
     if sep < peri {
@@ -1475,7 +1513,10 @@ pub enum Rig {
 /// features, keyed to the scenario's ε). Same spec + same seed + same `quick`
 /// ⇒ bit-identical `State`.
 pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
-    let orbit = &spec.orbit;
+    // `[orbit]` is present for every two-galaxy kind and absent for the
+    // single-galaxy one — enforced at parse, so a `None` reaching a pair arm is a
+    // validation bug, not user input, and says so loudly.
+    let pair_orbit = || -> &OrbitSpec { spec.orbit.as_ref().expect("validated: [orbit] required") };
     // `unit_mass` is the mass whose particle carries PEAK_BRIGHTNESS: the disk
     // particle for disk models (disk flux is set by disk MASS, not count), the
     // (equal-by-design) halo particle for the merger.
@@ -1487,6 +1528,7 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
             gas,
         } => {
             let c = if quick { counts.quick } else { counts.full };
+            let orbit = pair_orbit();
             let h1 = Plummer::new(G, galaxy1.halo.mass, galaxy1.halo.scale);
             let h2 = Plummer::new(G, galaxy2.halo.mass, galaxy2.halo.scale);
             match gas {
@@ -1520,6 +1562,7 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
             counts,
         } => {
             let c = if quick { counts.quick } else { counts.full };
+            let orbit = pair_orbit();
             let h1 = truncated_nfw(&galaxy1.halo);
             let h2 = truncated_nfw(&galaxy2.halo);
             let (state, unit_mass) = sample_disks(galaxy1, galaxy2, h1, h2, orbit, c, spec.seed);
@@ -1534,12 +1577,14 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
             );
             (state, unit_mass, info, None)
         }
+        ModelSpec::DiskPlummerSingle { .. } => todo!("S1: single-galaxy IC sampling"),
         ModelSpec::NfwMerger {
             galaxy1,
             galaxy2,
             counts,
         } => {
             let c = if quick { counts.quick } else { counts.full };
+            let orbit = pair_orbit();
             let g1 = truncated_nfw(galaxy1);
             let g2 = truncated_nfw(galaxy2);
             let collision = NfwCollision::new(
@@ -1955,11 +2000,11 @@ mod tests {
                 },
                 gas: None,
             },
-            orbit: OrbitSpec {
+            orbit: Some(OrbitSpec {
                 eccentricity: 1.0,
                 pericenter: 1.5,
                 separation: 8.0,
-            },
+            }),
             sim: SimSpec {
                 dt: 0.02,
                 n_steps: 1500,
@@ -2015,11 +2060,11 @@ mod tests {
                     },
                 },
             },
-            orbit: OrbitSpec {
+            orbit: Some(OrbitSpec {
                 eccentricity: 1.0,
                 pericenter: 3.0,
                 separation: 40.0,
-            },
+            }),
             sim: SimSpec {
                 dt: 0.02,
                 n_steps: 16_000,
@@ -2114,11 +2159,11 @@ mod tests {
                     },
                 },
             },
-            orbit: OrbitSpec {
+            orbit: Some(OrbitSpec {
                 eccentricity: 1.0,
                 pericenter: 1.5,
                 separation: 8.0,
-            },
+            }),
             sim: SimSpec {
                 dt: 0.02,
                 n_steps: 1500,
@@ -2195,6 +2240,7 @@ mod tests {
     #[test]
     fn bullseye_punches_through_the_target_center_along_its_spin() {
         let b = parse_preset("bullseye");
+        let orbit = b.orbit.expect("an encounter carries an [orbit]");
         let ModelSpec::DiskPlummer {
             galaxy1, galaxy2, ..
         } = &b.model
@@ -2211,19 +2257,20 @@ mod tests {
         assert_eq!(galaxy1.argument_deg, 180.0);
         // Near-central: the pericenter is well inside the target disk.
         assert!(
-            b.orbit.pericenter <= 0.5 * galaxy1.scale_length,
+            orbit.pericenter <= 0.5 * galaxy1.scale_length,
             "peri {} vs Rd {}",
-            b.orbit.pericenter,
+            orbit.pericenter,
             galaxy1.scale_length
         );
         // Parabolic single passage, compact intruder.
-        assert_eq!(b.orbit.eccentricity, 1.0);
+        assert_eq!(orbit.eccentricity, 1.0);
         assert!(galaxy2.halo.scale <= 0.5 * galaxy1.halo.scale);
     }
 
     #[test]
     fn minor_merger_is_one_to_ten_bound_and_starts_near_apocenter() {
         let m = parse_preset("minor");
+        let orbit = m.orbit.expect("an encounter carries an [orbit]");
         let ModelSpec::DiskPlummer {
             galaxy1, galaxy2, ..
         } = &m.model
@@ -2238,14 +2285,14 @@ mod tests {
             m1 / m2
         );
         // Bound, so the satellite comes back for repeated stripping…
-        let e = m.orbit.eccentricity;
+        let e = orbit.eccentricity;
         assert!(e < 1.0);
         // …and the run covers at least two pericenter passages: starting near
         // apocenter, passages happen every radial period T_r = 2π√(a³/μ).
-        let apo = m.orbit.pericenter * (1.0 + e) / (1.0 - e);
-        assert!(m.orbit.separation <= apo);
-        assert!(m.orbit.separation >= 0.9 * apo, "start near turnaround");
-        let a_sma = m.orbit.pericenter / (1.0 - e);
+        let apo = orbit.pericenter * (1.0 + e) / (1.0 - e);
+        assert!(orbit.separation <= apo);
+        assert!(orbit.separation >= 0.9 * apo, "start near turnaround");
+        let a_sma = orbit.pericenter / (1.0 - e);
         let mu = m1 + m2; // G = 1
         let t_r = std::f64::consts::TAU * (a_sma.powi(3) / mu).sqrt();
         let t_total = m.sim.dt * m.sim.n_steps as f64;
@@ -2523,6 +2570,263 @@ mod tests {
             s.sound_speed.is_some() && s.adaptive.is_some(),
             "SF runs on the gas-rich [sim.adaptive] CPU path"
         );
+    }
+
+    // --- S1: the single-galaxy kind (unfurling-argent-arms) ----------------------
+    //
+    // The `spiral` preset is gated RELATIONALLY against S0's measured go/no-go
+    // rather than by literal copy: what makes it the scenario S0 justified is that
+    // the disk is near-maximal, cool, resolved, and run long enough at the cadence
+    // the dt-refinement study measured as converged. A literal-only gate would pass
+    // just as happily if someone re-derived dt from a different rotation period.
+
+    /// The `spiral` preset's galaxy + counts, or a panic naming what it actually is.
+    fn spiral_model(s: &ScenarioSpec) -> (&DiskGalaxySpec<PlummerSpec>, &Counts<SingleDiskCounts>) {
+        let ModelSpec::DiskPlummerSingle { galaxy, counts } = &s.model else {
+            panic!(
+                "spiral must be a disk-plummer-single model, got {:?}",
+                s.model
+            );
+        };
+        (galaxy, counts)
+    }
+
+    #[test]
+    fn spiral_preset_is_s0s_measured_go_configuration() {
+        let s = parse_preset("spiral");
+        let (g, counts) = spiral_model(&s);
+
+        // A single galaxy has nothing to orbit.
+        assert_eq!(s.orbit, None, "a single-galaxy scenario carries no [orbit]");
+        // Two progenitors (halo 0, disk 1), so the palette/ramp rule halves.
+        assert_eq!(s.look.palette.len(), 2);
+        assert_eq!(s.look.ramps.len(), 2);
+
+        // NEAR-MAXIMAL and COOL — the two knobs the shipped encounter presets set the
+        // other way to SUPPRESS spiral structure (0.15 submaximal, Q = 1.5 warm).
+        assert!(
+            g.disk_mass / g.halo.mass >= 0.3,
+            "disk/halo {} is submaximal — the arms have no energy source",
+            g.disk_mass / g.halo.mass
+        );
+        assert!(
+            g.toomre_q.expect("spiral is warm-but-cool, not fully cold") <= 1.5,
+            "Q must be in the swing-amplifying range"
+        );
+        // Force resolution scaled to the particle count, not to the 17k presets.
+        assert!(
+            s.sim.eps <= 0.025,
+            "eps {} would smear the structure being looked for",
+            s.sim.eps
+        );
+
+        // The 120k GO rung at full res, S0's 15k rung as the preview.
+        assert_eq!(counts.full.total(), 120_000);
+        assert_eq!(counts.full.disk, 40_000);
+        assert_eq!(counts.quick.total(), 15_000);
+
+        // Timing, against the disk's OWN orbital period at R = 2R_d (the radius S0
+        // quoted every rotation count at) — not against a hardcoded dt.
+        let disk = disk_galaxy(g, Plummer::new(G, g.halo.mass, g.halo.scale));
+        let r_ref = 2.0 * g.scale_length;
+        let t_orbit = std::f64::consts::TAU * r_ref / disk.circular_velocity(r_ref);
+        let steps_per_rotation = t_orbit / s.sim.dt;
+        assert!(
+            (400.0..=600.0).contains(&steps_per_rotation),
+            "{steps_per_rotation} steps/rotation: S0 MEASURED 400 as converged \
+             (energy drift 1.8e-2 -> 1.8e-4 over a 4x refinement); below that the \
+             integrator heats the disk itself, far above it just burns wall-clock"
+        );
+        let rotations = s.sim.n_steps as f64 * s.sim.dt / t_orbit;
+        assert!(
+            rotations >= 5.0,
+            "{rotations} rotations — the plan's persistence criterion is >= 5"
+        );
+        // 61 snapshots, the house cadence (the movie's Hermite interp assumes it).
+        assert_eq!(s.sim.n_steps / s.sim.snapshot_every + 1, 61);
+    }
+
+    #[test]
+    fn single_galaxy_build_samples_one_disk_in_one_halo() {
+        let spec = parse_preset("spiral");
+        let (g, counts) = spiral_model(&spec);
+        let (disk_n, halo_n) = (counts.quick.disk, counts.quick.halo);
+        let s = build_scenario(&spec, true);
+
+        assert_eq!(s.state.len(), disk_n + halo_n, "one galaxy's worth of rows");
+        // Exactly two progenitor tags, and the split matches the declared counts —
+        // `ic/src/disk.rs` tags halo 0 / disk 1.
+        let n_disk = s.state.progenitor.iter().filter(|p| p.0 == 1).count();
+        let n_halo = s.state.progenitor.iter().filter(|p| p.0 == 0).count();
+        assert_eq!((n_halo, n_disk), (halo_n, disk_n));
+        assert!(
+            s.state.progenitor.iter().all(|p| p.0 < 2),
+            "a single galaxy has only progenitors 0 and 1"
+        );
+        // Gas-free: none of the gas-only runtime fields light up.
+        assert!(s.sound_speed.is_none() && s.gas_look.is_none() && s.gamma.is_none());
+        assert!(s.state.kind.iter().all(|k| *k != Species::Gas));
+
+        // The brightness unit is the DISK particle mass (disk flux is set by disk
+        // mass, not count) — the same rule the two-galaxy path uses for disk 1.
+        let unit_mass = g.disk_mass / disk_n as f64;
+        let expect = PEAK_BRIGHTNESS / unit_mass as f32;
+        assert!(
+            (s.prep.brightness_per_mass - expect).abs() <= 1e-4 * expect,
+            "brightness_per_mass {} != PEAK_BRIGHTNESS/disk particle mass {expect}",
+            s.prep.brightness_per_mass
+        );
+
+        // Same spec + same seed ⇒ bit-identical realization (the front-end's promise).
+        let again = build_scenario(&spec, true);
+        assert_eq!(s.state.pos, again.state.pos);
+        assert_eq!(s.state.vel, again.state.vel);
+        assert_eq!(s.state.mass, again.state.mass);
+    }
+
+    /// String surgery on a preset, with the target asserted present: a `replace`
+    /// whose pattern has drifted silently becomes a no-op, which would leave a
+    /// "should reject" case testing the untouched preset instead of the mutation.
+    fn edit(text: &str, from: &str, to: &str) -> String {
+        assert!(
+            text.contains(from),
+            "surgery target `{from}` not in the preset"
+        );
+        text.replace(from, to)
+    }
+
+    /// A preset with its whole `[orbit]` table removed (up to the next section).
+    fn without_orbit(text: &str) -> String {
+        let start = text.find("\n[orbit]").expect("preset has an [orbit] table") + 1;
+        let len = text[start + 1..]
+            .find("\n[")
+            .expect("[orbit] is followed by another section");
+        let mut out = text.to_string();
+        out.replace_range(start..start + len + 2, "");
+        assert!(!out.contains("[orbit]"), "the [orbit] table must be gone");
+        out
+    }
+
+    #[test]
+    fn single_galaxy_rejects_pair_knobs_and_pairs_still_require_an_orbit() {
+        let spiral = preset("spiral").unwrap();
+        let disk = preset("disk").unwrap();
+        // The whole `[orbit]` table, to splice onto a single-galaxy preset.
+        const ORBIT: &str = "
+[orbit]
+eccentricity = 1.0
+pericenter = 1.5
+separation = 8.0
+";
+        // Each case also pins WHAT the message names: every one of these tomls is
+        // rejected by *something* today (unknown keys, missing sections), so an
+        // is_err()-only gate would pass without the rule it is supposed to test.
+        for (bad, needle, why) in [
+            (
+                format!("{spiral}{ORBIT}"),
+                "orbit",
+                "[orbit] on a single galaxy — nothing to orbit, a dead knob",
+            ),
+            (
+                edit(spiral, "[model.galaxy]", "[model.galaxy1]"),
+                "galaxy1",
+                "galaxy1 on the single-galaxy kind",
+            ),
+            (
+                format!(
+                    "{spiral}
+[model.galaxy2]
+disk_mass = 0.1
+scale_length = 0.45
+                     hz_frac = 0.1
+rmax_frac = 4.0
+halo = {{ mass = 0.7, scale = 0.9 }}
+"
+                ),
+                "galaxy2",
+                "galaxy2 on the single-galaxy kind",
+            ),
+            (
+                edit(disk, "[model.galaxy1]", "[model.galaxy]"),
+                "galaxy",
+                "galaxy on a two-galaxy kind",
+            ),
+            (
+                without_orbit(disk),
+                "orbit",
+                "a two-galaxy kind with no [orbit] must not silently default",
+            ),
+            (
+                edit(
+                    spiral,
+                    "toomre_q = 1.2",
+                    "toomre_q = 1.2
+inclination_deg = 45.0",
+                ),
+                "inclination_deg",
+                "spin orientation is defined against an orbital plane that does not exist",
+            ),
+            (
+                edit(
+                    spiral,
+                    "toomre_q = 1.2",
+                    "toomre_q = 1.2
+argument_deg = 90.0",
+                ),
+                "argument_deg",
+                "same for the node-line azimuth",
+            ),
+            (
+                format!(
+                    "{spiral}
+[model.gas]
+fraction = 0.3
+sound_speed = 0.1
+"
+                ),
+                "gas",
+                "gas on the single-galaxy kind (S3's subject, not S1's)",
+            ),
+            (
+                edit(
+                    spiral,
+                    "palette = [[0.05, 0.035, 0.025], [1.0, 0.72, 0.45]]",
+                    "palette = [[0.05, 0.035, 0.025], [1.0, 0.72, 0.45], [0.3, 0.5, 1.0]]",
+                ),
+                "palette",
+                "palette length != 2 progenitors",
+            ),
+            (
+                edit(spiral, "sf_progenitors = [1]", "sf_progenitors = [3]"),
+                "sf_progenitors",
+                "sf progenitor beyond the single galaxy's two",
+            ),
+            (
+                edit(spiral, "halo = 80000", "halo = 0"),
+                "counts.halo",
+                "zero particle count",
+            ),
+            (
+                edit(spiral, "disk_mass = 0.4", "disk_mass = -0.4"),
+                "disk_mass",
+                "non-positive disk mass",
+            ),
+            (
+                edit(
+                    spiral,
+                    "halo = { mass = 1.0, scale = 1.0 }",
+                    "halo = { mass = 1.0, scale = 0.0 }",
+                ),
+                "halo scale",
+                "non-positive halo scale",
+            ),
+        ] {
+            let err = parse_scenario_toml(&bad).expect_err(why);
+            assert!(
+                err.contains(needle),
+                "rejected for the wrong reason ({why}): expected the message to name                  `{needle}`, got `{err}`"
+            );
+        }
     }
 
     // --- registry + validation --------------------------------------------------

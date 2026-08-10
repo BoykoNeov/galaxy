@@ -810,6 +810,137 @@ impl AmdahlBlock {
     }
 }
 
+// --- S0: spiral-arm strength (the isolated-disk go/no-go) ----------------------
+// docs/plans/unfurling-argent-arms.md, milestone S0. Whether a massive, cool,
+// isolated disk grows spiral arms — and whether they SURVIVE the numerical heating
+// of a live halo — is the precondition for the whole plan, and it fails silently
+// (a smooth disk renders fine and reds no gate). These are the measurements that
+// turn "do I see arms?" into a number. Like `rung-spread` (I0) and
+// `grav-rung-spread` (I0b), this lives in the xtask and leaves the shipped force
+// path textually untouched.
+
+/// The mass-weighted Fourier decomposition of a set of azimuthal positions:
+/// `C_m = Σ_j m_j e^{i m φ_j} / Σ_j m_j`, returned as `(amplitude, phase)`.
+///
+/// - **amplitude** `|C_m|` ∈ [0, 1] is the fractional power in the `m`-fold
+///   pattern: `0` for a perfectly axisymmetric ring, `1` for `m` equal point
+///   masses at equal spacing (a pure `m`-fold pattern). `m = 0` is `1` by
+///   construction (total mass over total mass).
+/// - **phase** `arg(C_m) / m` ∈ [0, 2π/m) is the azimuth of the pattern's density
+///   maximum, folded into one period. It is what separates a coherent rotating
+///   pattern from uncorrelated noise across snapshots, and what a pattern speed
+///   would later be differenced from. `m = 0` has no phase; it returns `0`.
+///
+/// The mass weighting is not decoration: SF converts gas to stars in place, so an
+/// arm-correlated newborn population has a different mass per particle than the
+/// primordial disk, and a count-weighted amplitude would misreport it.
+///
+/// # The shot-noise floor
+///
+/// This is the one number that makes the amplitude interpretable. `N` particles at
+/// *random* phases give `E|Σ e^{imφ}|² = N`, so a perfectly axisymmetric disk still
+/// measures `|C_m| ≈ 1/√N` — see [`shot_noise_floor`]. An amplitude is a detection
+/// only relative to that floor, never on its own.
+///
+/// Panics if `pos` and `mass` differ in length. An empty input returns `(0, 0)`.
+pub fn fourier_mode(pos: &[DVec3], mass: &[f64], m: u32) -> (f64, f64) {
+    todo!("S0: mass-weighted azimuthal Fourier mode")
+}
+
+/// The amplitude a perfectly axisymmetric disk of `n` equal-mass particles still
+/// measures, `1/√n` (`0` for `n == 0`) — the floor every [`fourier_mode`]
+/// amplitude must be read against.
+///
+/// This is the reason S0 is a measurement and not a render: at 1000 particles in a
+/// radial bin the floor is 0.032, so a "detection" of `A_2 = 0.03` is exactly
+/// nothing. The reported amplitude is the vector sum of the true pattern and this
+/// noise, so it is biased UP near the floor — treat amplitudes within ~2× of the
+/// floor as non-detections, not as weak arms.
+pub fn shot_noise_floor(n: usize) -> f64 {
+    todo!("S0: 1/sqrt(N) axisymmetric-disk noise floor")
+}
+
+/// One radial bin's spiral + kinematic diagnostics (S0). The spiral verdict reads
+/// `amplitude` against `noise_floor`; the dispersions explain a null result rather
+/// than merely recording it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArmBin {
+    /// Inner edge of the cylindrical-radius bin.
+    pub r_lo: f64,
+    /// Outer edge of the cylindrical-radius bin.
+    pub r_hi: f64,
+    /// Particles falling in this bin.
+    pub count: usize,
+    /// Total mass in this bin.
+    pub mass: f64,
+    /// `|C_m|` — the `m`-fold pattern amplitude ([`fourier_mode`]).
+    pub amplitude: f64,
+    /// `arg(C_m)/m` — the pattern's azimuth, folded into `[0, 2π/m)`. A phase that
+    /// WINDS with radius is a spiral; a phase near-constant in radius is a bar.
+    /// This is the discriminator the plan's bar-dominance risk turns on.
+    pub phase: f64,
+    /// `1/√count` — the axisymmetric floor for THIS bin ([`shot_noise_floor`]).
+    pub noise_floor: f64,
+    /// Surface density `Σ = mass / (π(r_hi² − r_lo²))` — the annulus is a flat
+    /// projection onto the disk plane, so this is the true Σ the Toomre criterion
+    /// wants, not a volume density.
+    pub surface_density: f64,
+    /// Radial (cylindrical R̂) velocity dispersion σ_R — the heating readout. Arms
+    /// that grow and then vanish while this climbs are being erased by numerical
+    /// heating; arms that never grow while it stays flat mean a too-stable disk
+    /// (a dial-fixable outcome, not a precondition failure).
+    pub sigma_r: f64,
+    /// Vertical velocity dispersion σ_z. In the report because `ExponentialDisk`'s
+    /// sech² layer is GEOMETRIC with `v_z = 0` and is documented to phase-mix
+    /// thinner: a collapsing layer makes the disk more unstable and would flatter
+    /// the S0 verdict for the wrong reason.
+    pub sigma_z: f64,
+    /// Mean azimuthal streaming ⟨v_φ⟩ — the measured rotation curve, from which
+    /// [`toomre_q_profile`] derives the epicyclic frequency κ.
+    pub v_phi: f64,
+}
+
+/// Bin the selected particles by cylindrical radius `R = √(x²+y²)` into `bins`
+/// equal-width bins over `[0, r_max]` and compute each bin's [`ArmBin`] for mode
+/// `m`. Particles with `R > r_max` are dropped (the report says how many).
+///
+/// `select` picks the population by index — S0 wants the DISK stars alone: halo
+/// particles are a hot, thick, axisymmetric background that dilutes the amplitude
+/// toward zero, and gas is a separate component with its own structure. Bins with
+/// no particles come back zeroed (`count = 0`), never `NaN`.
+///
+/// The disk plane is the z = 0 plane by construction — every IC here spins the
+/// disk along +Z (`ic/src/disk.rs`) and an isolated galaxy has no encounter to
+/// tilt it, so no inertia-tensor fit is needed. That assumption is the reason this
+/// is an isolated-disk tool and not a general one.
+pub fn arm_profile(
+    state: &State,
+    select: &[bool],
+    m: u32,
+    bins: usize,
+    r_max: f64,
+) -> Vec<ArmBin> {
+    todo!("S0: per-radial-bin spiral + kinematic profile")
+}
+
+/// Toomre's stability parameter per bin, `Q = σ_R κ / (3.36 G Σ)` — the single
+/// quantity that says "the disk heated out of the amplifying regime."
+///
+/// κ is the epicyclic frequency, `κ² = 4Ω²(1 + (R/2Ω)·dΩ/dR)` with `Ω = ⟨v_φ⟩/R`
+/// taken from the MEASURED rotation curve in `bins` and `dΩ/dR` by central
+/// difference across neighbouring bin centres. That derivative is the noisy term:
+/// read Q as a trend across the disk body and across time, not as a per-bin
+/// precision value. Bins where κ² ≤ 0, Σ = 0, or a neighbour is empty yield `NaN`
+/// — an honest gap, not a silently-clamped number.
+///
+/// The 3.36 is the collisionless (stellar) coefficient, matching
+/// `ic/src/disk.rs`'s `TOOMRE_FACTOR`, so a measured Q at t = 0 is directly
+/// comparable to the `with_toomre_q` value the IC was built with — which is
+/// itself a check on this estimator.
+pub fn toomre_q_profile(bins: &[ArmBin], g: f64) -> Vec<f64> {
+    todo!("S0: binned Toomre Q from the measured rotation curve")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1652,5 +1783,410 @@ mod tests {
                 "should reject: {why} ({bad:?})"
             );
         }
+    }
+
+    // --- S0: spiral-arm strength (unfurling-argent-arms) -----------------------
+    // Every oracle below is hand-derived from the definition
+    // `C_m = Σ m_j e^{imφ_j} / Σ m_j`, never from the implementation's own output.
+
+    use std::f64::consts::{PI, TAU};
+
+    /// Deterministic uniform-[0,1) stream (SplitMix64) — the shot-noise oracle
+    /// needs *reproducible* randomness, so it cannot use a real RNG.
+    fn splitmix_stream(seed: u64) -> impl FnMut() -> f64 {
+        let mut s = seed;
+        move || {
+            s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    /// A ring of `n` particles at radius `r`, azimuths `φ(k)`, masses `w(k)`, all
+    /// in the z = 0 plane and at rest — the substrate for the pure-geometry
+    /// amplitude oracles.
+    fn ring(r: f64, n: usize, mut phi: impl FnMut(usize) -> f64, w: impl Fn(usize) -> f64) -> State {
+        let pos = (0..n)
+            .map(|k| {
+                let a = phi(k);
+                DVec3::new(r * a.cos(), r * a.sin(), 0.0)
+            })
+            .collect::<Vec<_>>();
+        let vel = vec![DVec3::ZERO; n];
+        let mass = (0..n).map(w).collect::<Vec<_>>();
+        State::from_phase_space(pos, vel, mass)
+    }
+
+    /// Equal-mass ring at `n` equally spaced azimuths, offset by `phi0`.
+    fn even_ring(r: f64, n: usize, phi0: f64) -> State {
+        ring(r, n, |k| phi0 + TAU * k as f64 / n as f64, |_| 1.0)
+    }
+
+    #[test]
+    fn two_opposed_masses_are_a_pure_bisymmetric_pattern() {
+        // φ = 0, π: Σe^{2iφ} = 1 + 1 = 2 over mass 2 ⇒ A_2 = 1 exactly. The same
+        // pair is INVISIBLE to m = 1 (1 + (−1) = 0) — opposed points have no
+        // lopsided power. Both are exact, not approximate.
+        let s = even_ring(1.0, 2, 0.0);
+        let (a2, _) = fourier_mode(&s.pos, &s.mass, 2);
+        let (a1, _) = fourier_mode(&s.pos, &s.mass, 1);
+        assert!((a2 - 1.0).abs() < 1e-12, "A_2 = {a2}, want 1");
+        assert!(a1 < 1e-12, "A_1 = {a1}, want 0");
+    }
+
+    #[test]
+    fn an_even_ring_has_power_only_at_multiples_of_its_fold() {
+        // K equally spaced equal masses: Σe^{imφ} = 0 unless m ≡ 0 (mod K), where
+        // every term is 1 and A_m = 1. A four-point ring therefore reads A_4 = 1
+        // but A_2 = A_1 = A_3 = 0 — the classic aliasing oracle.
+        let s = even_ring(2.5, 4, 0.0);
+        for m in [1, 2, 3] {
+            let (a, _) = fourier_mode(&s.pos, &s.mass, m);
+            assert!(a < 1e-12, "A_{m} = {a}, want 0 for a 4-fold ring");
+        }
+        let (a4, _) = fourier_mode(&s.pos, &s.mass, 4);
+        assert!((a4 - 1.0).abs() < 1e-12, "A_4 = {a4}, want 1");
+    }
+
+    #[test]
+    fn mode_zero_is_total_mass_over_total_mass() {
+        let s = ring(1.0, 7, |k| 0.31 * k as f64, |k| 1.0 + k as f64);
+        let (a0, p0) = fourier_mode(&s.pos, &s.mass, 0);
+        assert!((a0 - 1.0).abs() < 1e-12, "A_0 = {a0}, want 1");
+        assert_eq!(p0, 0.0, "m = 0 has no phase");
+    }
+
+    #[test]
+    fn amplitude_is_mass_weighted_not_particle_counted() {
+        // Masses 3 at φ=0 and 1 at φ=π. m = 1: |3·1 + 1·(−1)| / 4 = 1/2 — a
+        // COUNT-weighted estimator would report 0 here, so this pins the weighting.
+        let s = ring(1.0, 2, |k| PI * k as f64, |k| if k == 0 { 3.0 } else { 1.0 });
+        let (a1, phase) = fourier_mode(&s.pos, &s.mass, 1);
+        assert!((a1 - 0.5).abs() < 1e-12, "A_1 = {a1}, want 0.5");
+        // The surplus mass sits at φ = 0, so that is where the m=1 maximum points.
+        assert!(phase.abs() < 1e-12, "phase = {phase}, want 0");
+    }
+
+    #[test]
+    fn a_smooth_bisymmetric_disk_reports_half_its_contrast() {
+        // The continuum oracle: Σ(φ) ∝ 1 + ε·cos 2(φ − φ0) has |C_2| = ε/2 exactly.
+        // Sampling it on K > 4 equally spaced azimuths is exact (the cross terms
+        // are complete geometric sums), so this is a hand-derived equality, not a
+        // convergence check — and it is the shape a real two-arm disk approximates.
+        let (eps, phi0) = (0.4, 0.7);
+        let k = 16;
+        let s = ring(
+            3.0,
+            k,
+            |j| TAU * j as f64 / k as f64,
+            |j| {
+                let phi = TAU * j as f64 / k as f64;
+                1.0 + eps * (2.0 * (phi - phi0)).cos()
+            },
+        );
+        let (a2, phase) = fourier_mode(&s.pos, &s.mass, 2);
+        assert!((a2 - eps / 2.0).abs() < 1e-12, "A_2 = {a2}, want {}", eps / 2.0);
+        assert!((phase - phi0).abs() < 1e-12, "phase = {phase}, want {phi0}");
+    }
+
+    #[test]
+    fn rotating_the_disk_moves_the_phase_but_not_the_amplitude() {
+        // Amplitude is a rotational invariant; the phase co-rotates. This is what
+        // makes the phase usable as a pattern tracker across snapshots — and the
+        // fold into [0, 2π/m) is why a δ = 0.9 shift on m = 2 wraps by π.
+        let delta = 0.9;
+        let base = ring(1.5, 9, |k| 0.4 * k as f64, |k| 1.0 + 0.2 * k as f64);
+        let spun = ring(1.5, 9, |k| 0.4 * k as f64 + delta, |k| 1.0 + 0.2 * k as f64);
+        let (a_b, p_b) = fourier_mode(&base.pos, &base.mass, 2);
+        let (a_s, p_s) = fourier_mode(&spun.pos, &spun.mass, 2);
+        assert!((a_b - a_s).abs() < 1e-12, "amplitude must be rotation-invariant");
+        let period = PI; // 2π/m for m = 2
+        let moved = (p_s - p_b).rem_euclid(period);
+        assert!(
+            (moved - delta.rem_euclid(period)).abs() < 1e-12,
+            "phase moved {moved}, want {}",
+            delta.rem_euclid(period)
+        );
+        assert!(
+            (0.0..period).contains(&p_s),
+            "phase {p_s} must fold into [0, 2π/m)"
+        );
+    }
+
+    #[test]
+    fn axisymmetric_noise_lands_at_the_shot_noise_floor() {
+        // The floor is the whole reason S0 is a measurement: N particles at random
+        // phases still report A_m ≈ 1/√N. A deterministic stream keeps this a
+        // fixed oracle. 10k particles ⇒ floor 0.01; |C_2| is Rayleigh-distributed
+        // about it, so 4× the floor is a ~3e-4 tail — tight but not flaky.
+        let n = 10_000;
+        let mut next = splitmix_stream(0xA12_3456);
+        let s = ring(1.0, n, |_| TAU * next(), |_| 1.0);
+        let (a2, _) = fourier_mode(&s.pos, &s.mass, 2);
+        let floor = shot_noise_floor(n);
+        assert!((floor - 0.01).abs() < 1e-12, "floor = {floor}, want 1/√10000");
+        assert!(
+            a2 > 0.0 && a2 < 4.0 * floor,
+            "random-phase A_2 = {a2} should sit at the {floor} floor, not above it"
+        );
+        assert_eq!(shot_noise_floor(0), 0.0, "an empty bin has no floor");
+    }
+
+    /// Disk-plane state from explicit `(R, φ, v_R, v_φ, v_z)` cylindrical rows —
+    /// the substrate for the binning and dispersion oracles.
+    fn cyl_state(rows: &[(f64, f64, f64, f64, f64)]) -> State {
+        let (mut pos, mut vel) = (Vec::new(), Vec::new());
+        for &(r, phi, vr, vphi, vz) in rows {
+            let (c, s) = (phi.cos(), phi.sin());
+            pos.push(DVec3::new(r * c, r * s, 0.0));
+            vel.push(DVec3::new(vr * c - vphi * s, vr * s + vphi * c, vz));
+        }
+        let n = rows.len();
+        State::from_phase_space(pos, vel, vec![1.0; n])
+    }
+
+    #[test]
+    fn bins_partition_by_cylindrical_radius_and_drop_the_outskirts() {
+        // Radii 0.5 / 1.5 / 2.5 into 3 bins over [0, 3]: one each. The r = 9
+        // particle is beyond r_max and must be dropped, not folded into the last
+        // bin (a clamping estimator would silently contaminate the outer disk,
+        // which is exactly where the arms are).
+        let s = cyl_state(&[
+            (0.5, 0.0, 0.0, 0.0, 0.0),
+            (1.5, 0.0, 0.0, 0.0, 0.0),
+            (2.5, 0.0, 0.0, 0.0, 0.0),
+            (9.0, 0.0, 0.0, 0.0, 0.0),
+        ]);
+        let bins = arm_profile(&s, &[true; 4], 2, 3, 3.0);
+        assert_eq!(bins.len(), 3);
+        for (k, b) in bins.iter().enumerate() {
+            assert_eq!(b.count, 1, "bin {k} should hold exactly one particle");
+            assert!((b.r_lo - k as f64).abs() < 1e-12);
+            assert!((b.r_hi - (k + 1) as f64).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn only_the_selected_population_is_measured() {
+        // A bisymmetric disk pair plus a DESELECTED pair rotated 45° (which would
+        // cancel the m=2 signal to zero if it leaked in). Selection is what keeps
+        // the hot axisymmetric halo from diluting the disk's amplitude.
+        let s = cyl_state(&[
+            (2.0, 0.0, 0.0, 0.0, 0.0),
+            (2.0, PI, 0.0, 0.0, 0.0),
+            (2.0, PI / 4.0, 0.0, 0.0, 0.0),
+            (2.0, 5.0 * PI / 4.0, 0.0, 0.0, 0.0),
+        ]);
+        let sel = [true, true, false, false];
+        let bins = arm_profile(&s, &sel, 2, 1, 3.0);
+        assert_eq!(bins[0].count, 2, "deselected rows must not be counted");
+        assert!(
+            (bins[0].amplitude - 1.0).abs() < 1e-12,
+            "A_2 = {} — the deselected pair leaked in",
+            bins[0].amplitude
+        );
+        assert!((bins[0].mass - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn empty_bins_are_zero_never_nan() {
+        // A gap in the disk must not poison the report with NaN: an empty bin is a
+        // measured absence of mass, and every downstream min/max/mean over the
+        // profile has to survive it.
+        let s = cyl_state(&[(0.5, 0.0, 1.0, 2.0, 0.0)]);
+        let bins = arm_profile(&s, &[true], 2, 4, 4.0);
+        for b in &bins[1..] {
+            assert_eq!(b.count, 0);
+            for v in [
+                b.mass,
+                b.amplitude,
+                b.phase,
+                b.noise_floor,
+                b.surface_density,
+                b.sigma_r,
+                b.sigma_z,
+                b.v_phi,
+            ] {
+                assert!(v.is_finite(), "empty bin produced {v}");
+                assert_eq!(v, 0.0, "empty bin should be zeroed, got {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn surface_density_divides_by_the_annulus_area() {
+        // Σ = M / (π(r_hi² − r_lo²)): the FLAT annulus area, not a spherical shell
+        // or a bin-width proxy. Two unit masses in the [1,2] annulus ⇒ 2/(3π).
+        let s = cyl_state(&[(1.5, 0.0, 0.0, 0.0, 0.0), (1.9, PI, 0.0, 0.0, 0.0)]);
+        let bins = arm_profile(&s, &[true; 2], 2, 2, 2.0);
+        let want = 2.0 / (PI * (4.0 - 1.0));
+        assert!(
+            (bins[1].surface_density - want).abs() < 1e-12,
+            "Σ = {}, want {want}",
+            bins[1].surface_density
+        );
+    }
+
+    #[test]
+    fn dispersions_and_streaming_come_from_the_cylindrical_frame() {
+        // Two particles at DIFFERENT azimuths with identical cylindrical
+        // velocities: v_R = ±3 (about a zero mean), v_φ = 10, v_z = ±2. A
+        // Cartesian estimator would report the x/y spread instead and fail here —
+        // the azimuths are chosen so the two frames disagree.
+        let s = cyl_state(&[
+            (2.0, 0.0, 3.0, 10.0, 2.0),
+            (2.0, PI / 3.0, -3.0, 10.0, -2.0),
+        ]);
+        let b = arm_profile(&s, &[true; 2], 2, 1, 3.0)[0];
+        assert!((b.v_phi - 10.0).abs() < 1e-12, "v_φ = {}", b.v_phi);
+        assert!((b.sigma_r - 3.0).abs() < 1e-12, "σ_R = {}", b.sigma_r);
+        assert!((b.sigma_z - 2.0).abs() < 1e-12, "σ_z = {}", b.sigma_z);
+    }
+
+    #[test]
+    fn a_cold_circular_ring_has_no_dispersion() {
+        // The t = 0 sanity floor: perfectly circular orbits ⇒ σ_R = σ_z = 0 and
+        // ⟨v_φ⟩ = v_c. If this drifts up during the S0 run, that IS the heating.
+        let rows: Vec<_> = (0..12)
+            .map(|k| (2.0, TAU * k as f64 / 12.0, 0.0, 7.0, 0.0))
+            .collect();
+        let s = cyl_state(&rows);
+        let b = arm_profile(&s, &[true; 12], 2, 1, 3.0)[0];
+        assert!(b.sigma_r.abs() < 1e-12 && b.sigma_z.abs() < 1e-12);
+        assert!((b.v_phi - 7.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn amplitude_is_per_bin_so_a_smooth_core_cannot_hide_outer_arms() {
+        // Inner annulus axisymmetric (8-fold ⇒ A_2 = 0), outer annulus a clean
+        // bisymmetric pair (A_2 = 1). A globally-averaged estimator would smear
+        // these into one middling number; arms live in the OUTER disk, so the
+        // per-bin split is the point of the tool.
+        let mut rows: Vec<(f64, f64, f64, f64, f64)> = (0..8)
+            .map(|k| (0.5, TAU * k as f64 / 8.0, 0.0, 0.0, 0.0))
+            .collect();
+        rows.push((2.5, 0.0, 0.0, 0.0, 0.0));
+        rows.push((2.5, PI, 0.0, 0.0, 0.0));
+        let s = cyl_state(&rows);
+        let sel = vec![true; rows.len()];
+        let bins = arm_profile(&s, &sel, 2, 3, 3.0);
+        assert!(bins[0].amplitude < 1e-12, "core should read axisymmetric");
+        assert!((bins[2].amplitude - 1.0).abs() < 1e-12, "outer ring is bisymmetric");
+    }
+
+    #[test]
+    fn a_winding_phase_separates_a_spiral_from_a_bar() {
+        // The bar-dominance discriminator from the plan. Same A_2 in every bin;
+        // only the PHASE distinguishes them — constant with radius = a bar,
+        // winding with radius = a spiral. Built as a logarithmic spiral
+        // φ = φ0 + tan(pitch)⁻¹·ln R, sampled as an opposed pair per annulus.
+        let wind = 1.3;
+        let radii: [f64; 3] = [0.5, 1.5, 2.5];
+        let mut rows = Vec::new();
+        for r in radii {
+            let phi = wind * r.ln();
+            rows.push((r, phi, 0.0, 0.0, 0.0));
+            rows.push((r, phi + PI, 0.0, 0.0, 0.0));
+        }
+        let s = cyl_state(&rows);
+        let sel = vec![true; rows.len()];
+        let bins = arm_profile(&s, &sel, 2, 3, 3.0);
+        for (b, r) in bins.iter().zip(radii) {
+            assert!((b.amplitude - 1.0).abs() < 1e-12);
+            let want = (wind * r.ln()).rem_euclid(PI);
+            assert!(
+                (b.phase - want).abs() < 1e-12,
+                "bin at r={r}: phase {} want {want}",
+                b.phase
+            );
+        }
+        // ... and the bar case: identical amplitude, phase flat across radius.
+        let bar: Vec<_> = radii
+            .iter()
+            .flat_map(|&r| [(r, 0.4, 0.0, 0.0, 0.0), (r, 0.4 + PI, 0.0, 0.0, 0.0)])
+            .collect();
+        let s = cyl_state(&bar);
+        let sel = vec![true; bar.len()];
+        for b in arm_profile(&s, &sel, 2, 3, 3.0) {
+            assert!((b.phase - 0.4).abs() < 1e-12, "a bar's phase must not wind");
+        }
+    }
+
+    /// A synthetic profile with a prescribed rotation curve `v(R)`, uniform Σ and
+    /// σ_R — everything `toomre_q_profile` reads, and nothing it does not.
+    fn curve_bins(n: usize, dr: f64, v: impl Fn(f64) -> f64, sigma_r: f64, sigma: f64) -> Vec<ArmBin> {
+        (0..n)
+            .map(|k| {
+                let (r_lo, r_hi) = (k as f64 * dr, (k + 1) as f64 * dr);
+                let rc = 0.5 * (r_lo + r_hi);
+                ArmBin {
+                    r_lo,
+                    r_hi,
+                    count: 100,
+                    mass: sigma * PI * (r_hi * r_hi - r_lo * r_lo),
+                    amplitude: 0.0,
+                    phase: 0.0,
+                    noise_floor: 0.1,
+                    surface_density: sigma,
+                    sigma_r,
+                    sigma_z: 0.0,
+                    v_phi: v(rc),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_flat_rotation_curve_gives_kappa_root_two_omega() {
+        // v = const ⇒ Ω = v/R, dΩ/dR = −v/R² ⇒ κ² = 4Ω²(1 − ½) = 2Ω².
+        // So Q = σ_R·√2·Ω / (3.36·G·Σ) — hand-evaluated at the middle bin. This is
+        // the MW-like case (a flat curve is what "Milky-Way-like" means).
+        let (sigma_r, sigma, g, v) = (0.3, 0.25, 1.0, 2.0);
+        let bins = curve_bins(5, 1.0, |_| v, sigma_r, sigma);
+        let q = toomre_q_profile(&bins, g);
+        let rc = 2.5; // centre of bin 2
+        let omega = v / rc;
+        let want = sigma_r * (2.0_f64).sqrt() * omega / (3.36 * g * sigma);
+        assert!(
+            (q[2] - want).abs() < 1e-9,
+            "Q = {}, want {want} (κ = √2 Ω)",
+            q[2]
+        );
+    }
+
+    #[test]
+    fn solid_body_rotation_gives_kappa_two_omega() {
+        // v ∝ R ⇒ Ω constant ⇒ dΩ/dR = 0 ⇒ κ = 2Ω, the other closed-form limit.
+        // Together with the flat-curve case this pins both the 4Ω² prefactor and
+        // the derivative term, which no single curve can do alone.
+        let (sigma_r, sigma, g, omega) = (0.4, 0.5, 1.0, 1.7);
+        let bins = curve_bins(5, 0.5, |r| omega * r, sigma_r, sigma);
+        let q = toomre_q_profile(&bins, g);
+        let want = sigma_r * 2.0 * omega / (3.36 * g * sigma);
+        assert!((q[2] - want).abs() < 1e-9, "Q = {}, want {want} (κ = 2Ω)", q[2]);
+    }
+
+    #[test]
+    fn q_is_nan_where_the_estimator_has_no_answer() {
+        // Honest gaps, not clamped numbers: the two edge bins have no central
+        // difference, and an empty bin has no Σ. A silently-substituted 0 or ∞
+        // here would read as "wildly unstable"/"perfectly stable" in the report.
+        let mut bins = curve_bins(5, 1.0, |_| 2.0, 0.3, 0.25);
+        bins[3] = ArmBin {
+            count: 0,
+            mass: 0.0,
+            surface_density: 0.0,
+            v_phi: 0.0,
+            ..bins[3]
+        };
+        let q = toomre_q_profile(&bins, 1.0);
+        assert_eq!(q.len(), bins.len());
+        assert!(q[0].is_nan(), "first bin has no left neighbour");
+        assert!(q[4].is_nan(), "last bin has no right neighbour");
+        assert!(q[3].is_nan(), "an empty bin has no Σ");
+        assert!(q[2].is_nan(), "a bin neighbouring an empty one has no dΩ/dR");
+        assert!(q[1].is_finite(), "an interior bin with neighbours resolves");
     }
 }

@@ -895,6 +895,30 @@ pub fn shot_noise_floor(n: usize) -> f64 {
     }
 }
 
+/// The signed difference `b − a` between two `m`-fold pattern phases, folded into
+/// `[−π/m, +π/m)` — the smallest rotation carrying `a` onto `b`. (Exactly a half
+/// period is the one ambiguous input; it resolves to the negative endpoint, so
+/// antisymmetry holds everywhere except there.)
+///
+/// Phases from [`fourier_mode`] live in `[0, 2π/m)`, so a raw subtraction is
+/// meaningless across the wrap: at `m = 2`, `0.05 − 3.10` reads as `−3.05` when
+/// the true motion is `+0.09`. Every phase comparison in S0 goes through here,
+/// and that is not a convenience — it is the correctness of the two claims the
+/// morphology verdict rests on:
+///
+/// - **Radial winding** (bar vs spiral). Bin-to-bin Δφ: a bar's is ~0 at every
+///   radius, a trailing spiral's is consistently one sign. Reading the folded
+///   values by eye instead lets the same profile be called either way depending
+///   on which wraps the reader silently allows — which is exactly the trap this
+///   function exists to close.
+/// - **Temporal coherence** (pattern vs noise). Δφ at FIXED radius between
+///   consecutive snapshots: a real pattern rotates, so this is smooth and
+///   same-signed; uncorrelated noise re-randomizes it every snapshot. This is the
+///   discriminator that separates "a pattern" from "structure above the floor."
+pub fn phase_delta(a: f64, b: f64, m: u32) -> f64 {
+    todo!("S0: fold-aware signed phase difference")
+}
+
 /// One radial bin's spiral + kinematic diagnostics (S0). The spiral verdict reads
 /// `amplitude` against `noise_floor`; the dispersions explain a null result rather
 /// than merely recording it.
@@ -2323,6 +2347,63 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn phase_delta_takes_the_short_way_around_the_fold() {
+        // The trap this closes: at m = 2 the phase period is π, so a pattern that
+        // moved +0.09 from 3.10 lands at 0.05 and a raw subtraction reports −3.05
+        // — wrong sign AND wrong magnitude. Every S0 phase comparison (radial
+        // winding, temporal coherence) is a difference of folded values, so
+        // reading them raw would let the same profile be called bar or spiral.
+        let d = phase_delta(3.10, 0.05, 2);
+        let want = 0.05 - 3.10 + PI;
+        assert!((d - want).abs() < 1e-12, "delta = {d}, want {want}");
+        assert!(d > 0.0, "the short way round is FORWARD here, not backward");
+    }
+
+    #[test]
+    fn phase_delta_is_plain_subtraction_away_from_the_fold() {
+        assert!((phase_delta(0.10, 0.20, 2) - 0.10).abs() < 1e-12);
+        assert!((phase_delta(0.20, 0.10, 2) + 0.10).abs() < 1e-12);
+        // m sets the period: the same numbers fold differently at m = 1 (period
+        // 2π), where 3.10 → 0.05 really is a large BACKWARD move, not a small
+        // forward one — the m = 2 case above.
+        let d1 = phase_delta(3.10, 0.05, 1);
+        assert!((d1 - (0.05 - 3.10)).abs() < 1e-12, "m=1 delta = {d1}");
+        assert!(d1 < 0.0, "at m = 1 the short way round is BACKWARD");
+    }
+
+    #[test]
+    fn phase_delta_is_bounded_and_antisymmetric() {
+        // |Δ| ≤ π/m always — the defining property that makes bin-to-bin winding
+        // comparable across radii, and snapshot-to-snapshot advance comparable
+        // across time. Antisymmetry pins the sign convention (Δ(a,b) = −Δ(b,a)),
+        // without which "consistently one sign = a trailing spiral" is meaningless.
+        let mut next = splitmix_stream(0x5EED_1234);
+        for m in [1_u32, 2, 4] {
+            let period = TAU / m as f64;
+            for _ in 0..200 {
+                let (a, b) = (period * next(), period * next());
+                let d = phase_delta(a, b, m);
+                assert!(
+                    d >= -0.5 * period && d < 0.5 * period,
+                    "m={m}: delta {d} outside [-pi/m, pi/m)"
+                );
+                assert!(
+                    (d + phase_delta(b, a, m)).abs() < 1e-12,
+                    "m={m}: not antisymmetric for ({a}, {b})"
+                );
+                // Δ must be a genuine representative of b − a, i.e. differ from it
+                // only by whole periods.
+                let residue = (d - (b - a)).rem_euclid(period);
+                assert!(
+                    residue < 1e-9 || (period - residue) < 1e-9,
+                    "m={m}: delta {d} is not congruent to {} mod {period}",
+                    b - a
+                );
+            }
+        }
     }
 
     #[test]

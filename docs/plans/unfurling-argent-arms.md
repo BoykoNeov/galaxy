@@ -173,6 +173,56 @@ A side benefit worth keeping: the measured Q at t = 0 comes out at 1.0–1.3
 against the IC's `Q₀ = 1.2` — an independent check that `toomre_q_profile`'s
 estimator is sound, using the IC's own target as the oracle.
 
+### S0 N-LADDER (measured 2026-08-10, in progress): heating falls with N, and what grows is a BAR
+
+All rungs: disk mass 0.4 vs unit Plummer halo, Q₀ = 1.2, ε = 0.02, 400
+steps/rotation, **6 rotations** at R = 2R_d, same seed. Energy drift stays flat
+at ~−5e-4 (no monotonic climb) at every rung, so the integrator is not in play.
+
+| N (disk + halo) | σ_R at t = 48 | peak A₂/floor | late-run | retention |
+| --- | --- | --- | --- | --- |
+| 6k (2k + 4k) | 0.279 | 4.4× | 3.0× | 66% |
+| 15k (5k + 10k) | 0.250 | 6.4× | 4.8× | 75% |
+| 60k (20k + 40k) | *pending* | | | |
+
+Two things are already clear:
+
+1. **Heating does fall with N**, as two-body relaxation (∝ 1/N) predicts — the
+   2k-disk run reached σ_R ≈ 0.24 in *two* rotations, the 5k-disk run took
+   *six*. The amplitude simultaneously strengthens and holds better (4.4× → 6.4×
+   peak, 66% → 75% retention). So this is not the "arms cannot grow through halo
+   noise" dead end, and the external-potential precondition is not (yet) forced.
+2. **What is growing is a bar, not spiral arms.** This is the phase column doing
+   the job it was built for. At t = 24 the inner four bins sit at phase ≈ 2.6,
+   2.66, 2.60, 2.67; at t = 48 the bins at R = 0.22/0.37/0.51 read 0.186/0.175/
+   3.131 (≈ 0 once folded into [0, π)). **Constant phase across radius = a bar.**
+   The peak amplitude also sits at R = 0.22, inside one scale length. Meanwhile
+   the outer disk heats to Q ≈ 2.5–3.5 and its amplitudes fall to 0.9–1.4× the
+   floor — i.e. non-detections. The disk is making a bar and heating its
+   outskirts out of the amplifying regime.
+
+A bar is not itself a failure — the Milky Way is barred, and an SBbc reads as bar
+*plus* arms. But bar-only is not the ask, so the open question is whether a
+better-resolved outer disk stays cool enough to carry winding-phase structure
+above its floor.
+
+If it does not, the levers (in preference order, none of them yet run) are:
+
+- **A cuspy halo or a central bulge.** The shipped `Plummer` halo is CORED, and
+  cored halos are strongly bar-unstable; a central mass concentration raises an
+  inner Lindblad resonance barrier that suppresses the bar and leaves the disk's
+  spiral modes. `ic/` already has `Nfw`/`Hernquist`/`TruncatedNfw` and the runner
+  hardcodes Plummer, so this is a flag, not new physics — but
+  `cuspy-live-halo-disk-needs-resolved-cusp` applies and the cusp must be
+  resolved.
+- **Gas.** Worth flagging because it converges with the user's own scope call:
+  gas is *dissipative*, so it resists exactly the heating that is flattening the
+  outer disk here, and in real galaxies it is what makes arms sharp. The S3 "blue
+  arms via star formation" route therefore also helps the S0 problem rather than
+  merely riding on it.
+- **Lower disk fraction** — weakens the bar, but weakens the arms too. A last
+  resort.
+
 **If it fails:** the honest answer is *"this needs an analytic external-potential
 term first."* That is a bounded, nameable piece of work (a `ForceSolver` that
 adds a closed-form halo `g` — the IC already computes exactly this analytic `g`

@@ -677,8 +677,16 @@ pub enum RigSpec {
 #[serde(deny_unknown_fields)]
 struct ModelTable {
     kind: String,
-    galaxy1: toml::Value,
-    galaxy2: toml::Value,
+    /// The ONE galaxy of a single-galaxy kind (S1). Optional here and required by
+    /// the kind, mirroring [`RigTable`]: the pair kinds reject it as a dead knob.
+    #[serde(default)]
+    galaxy: Option<toml::Value>,
+    /// The two galaxies of a pair kind — optional here, required by those kinds,
+    /// and rejected by the single-galaxy kind.
+    #[serde(default)]
+    galaxy1: Option<toml::Value>,
+    #[serde(default)]
+    galaxy2: Option<toml::Value>,
     counts: toml::Value,
     /// Optional isothermal gas component. v1 supports it on `disk-plummer` only;
     /// the other kinds reject it (the IC supports NFW-halo gas too, but the
@@ -687,17 +695,56 @@ struct ModelTable {
     gas: Option<toml::Value>,
 }
 
+impl ModelTable {
+    /// The two galaxy tables a PAIR kind needs. Each kind takes exactly its own
+    /// galaxy keys — the table is a strict superset of all of them, so a `galaxy`
+    /// declared on a two-galaxy kind is a knob that would silently do nothing,
+    /// which is what this front-end refuses to allow. (Presence, not shape: serde
+    /// cannot express "these two, not that one" on a shared table.)
+    fn pair_galaxies(&mut self, kind: &str) -> Result<(toml::Value, toml::Value), String> {
+        if self.galaxy.is_some() {
+            return Err(format!(
+                "model kind `{kind}` takes no `[model.galaxy]` — it is a two-galaxy                  encounter; declare `[model.galaxy1]` and `[model.galaxy2]`"
+            ));
+        }
+        let g1 = self
+            .galaxy1
+            .take()
+            .ok_or_else(|| format!("model kind `{kind}` needs `[model.galaxy1]`"))?;
+        let g2 = self
+            .galaxy2
+            .take()
+            .ok_or_else(|| format!("model kind `{kind}` needs `[model.galaxy2]`"))?;
+        Ok((g1, g2))
+    }
+
+    /// The one galaxy table a SINGLE-galaxy kind needs (S1), rejecting the pair
+    /// kinds' keys by the same rule.
+    fn single_galaxy(&mut self, kind: &str) -> Result<toml::Value, String> {
+        for (v, which) in [(&self.galaxy1, "galaxy1"), (&self.galaxy2, "galaxy2")] {
+            if v.is_some() {
+                return Err(format!(
+                    "model kind `{kind}` takes no `[model.{which}]` — it is ONE galaxy;                      declare `[model.galaxy]`"
+                ));
+            }
+        }
+        self.galaxy
+            .take()
+            .ok_or_else(|| format!("model kind `{kind}` needs `[model.galaxy]`"))
+    }
+}
+
 impl TryFrom<ModelTable> for ModelSpec {
     type Error = String;
 
-    fn try_from(t: ModelTable) -> Result<Self, String> {
+    fn try_from(mut t: ModelTable) -> Result<Self, String> {
         fn field<T: serde::de::DeserializeOwned>(v: toml::Value, what: &str) -> Result<T, String> {
             v.try_into().map_err(|e| format!("model {what}: {e}"))
         }
         // Gas is a `disk-plummer`-only knob in v1: reject it up front for the
         // other kinds so a stray `[model.gas]` fails loud, not silently ignored.
-        let no_gas_for = |kind: &str| -> Result<(), String> {
-            if t.gas.is_some() {
+        let no_gas_for = |kind: &str, gas: &Option<toml::Value>| -> Result<(), String> {
+            if gas.is_some() {
                 Err(format!(
                     "model kind `{kind}` takes no `[model.gas]` (gas is disk-plummer-only in v1)"
                 ))
@@ -705,28 +752,41 @@ impl TryFrom<ModelTable> for ModelSpec {
                 Ok(())
             }
         };
-        match t.kind.as_str() {
-            "disk-plummer" => Ok(ModelSpec::DiskPlummer {
-                galaxy1: field(t.galaxy1, "galaxy1")?,
-                galaxy2: field(t.galaxy2, "galaxy2")?,
-                counts: field(t.counts, "counts")?,
-                gas: t.gas.map(|v| field(v, "gas")).transpose()?,
-            }),
-            // S1 (unfurling-argent-arms): the single-galaxy kind.
-            "disk-plummer-single" => todo!("S1: single-galaxy model kind"),
+        match t.kind.clone().as_str() {
+            "disk-plummer" => {
+                let (g1, g2) = t.pair_galaxies("disk-plummer")?;
+                Ok(ModelSpec::DiskPlummer {
+                    galaxy1: field(g1, "galaxy1")?,
+                    galaxy2: field(g2, "galaxy2")?,
+                    counts: field(t.counts, "counts")?,
+                    gas: t.gas.map(|v| field(v, "gas")).transpose()?,
+                })
+            }
+            // S1 (unfurling-argent-arms): the single-galaxy kind. Gas-free in v1 —
+            // gas on ONE disk is S3's subject and arrives with its own gates.
+            "disk-plummer-single" => {
+                no_gas_for("disk-plummer-single", &t.gas)?;
+                let g = t.single_galaxy("disk-plummer-single")?;
+                Ok(ModelSpec::DiskPlummerSingle {
+                    galaxy: field(g, "galaxy")?,
+                    counts: field(t.counts, "counts")?,
+                })
+            }
             "disk-nfw" => {
-                no_gas_for("disk-nfw")?;
+                no_gas_for("disk-nfw", &t.gas)?;
+                let (g1, g2) = t.pair_galaxies("disk-nfw")?;
                 Ok(ModelSpec::DiskNfw {
-                    galaxy1: field(t.galaxy1, "galaxy1")?,
-                    galaxy2: field(t.galaxy2, "galaxy2")?,
+                    galaxy1: field(g1, "galaxy1")?,
+                    galaxy2: field(g2, "galaxy2")?,
                     counts: field(t.counts, "counts")?,
                 })
             }
             "nfw-merger" => {
-                no_gas_for("nfw-merger")?;
+                no_gas_for("nfw-merger", &t.gas)?;
+                let (g1, g2) = t.pair_galaxies("nfw-merger")?;
                 Ok(ModelSpec::NfwMerger {
-                    galaxy1: field(t.galaxy1, "galaxy1")?,
-                    galaxy2: field(t.galaxy2, "galaxy2")?,
+                    galaxy1: field(g1, "galaxy1")?,
+                    galaxy2: field(g2, "galaxy2")?,
                     counts: field(t.counts, "counts")?,
                 })
             }
@@ -845,8 +905,11 @@ pub fn parse_scenario_toml(text: &str) -> Result<ScenarioSpec, String> {
 /// errors — a toml is user input, not a programming-time contract), plus the
 /// cross-field rules the pipeline relies on.
 fn validate(s: &ScenarioSpec) -> Result<(), String> {
-    // Model: positive scales/masses, sane fractions, per-galaxy orientation.
-    let n_prog: u16 = match &s.model {
+    // Model: positive scales/masses, sane fractions, per-galaxy orientation. The
+    // match also reports whether the kind has an `[orbit]` at all (S1: a single
+    // galaxy does not) — the palette length and the orbit rule are both facts
+    // about the model, so they come from one place.
+    let (n_prog, wants_orbit): (u16, bool) = match &s.model {
         ModelSpec::DiskPlummer {
             galaxy1,
             galaxy2,
@@ -898,9 +961,34 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
                     }
                 }
             }
-            4 // gas is not a splat, so the palette stays 4 stellar progenitors
+            // gas is not a splat, so the palette stays 4 stellar progenitors
+            (4, true)
         }
-        ModelSpec::DiskPlummerSingle { .. } => todo!("S1: single-galaxy validation"),
+        ModelSpec::DiskPlummerSingle { galaxy, counts } => {
+            validate_disk(galaxy, "galaxy")?;
+            positive(galaxy.halo.mass, "galaxy halo mass")?;
+            positive(galaxy.halo.scale, "galaxy halo scale")?;
+            // The Toomre spin-orbit angles are defined RELATIVE TO THE ORBITAL
+            // PLANE, which a single galaxy does not have: they would silently do
+            // nothing here. The viewing angle is the `[rig]`'s job.
+            for (v, which) in [
+                (galaxy.inclination_deg, "inclination_deg"),
+                (galaxy.argument_deg, "argument_deg"),
+            ] {
+                if v != 0.0 {
+                    return Err(format!(
+                        "model kind `disk-plummer-single` takes no `{which}` — spin \
+                         orientation is measured against an orbital plane a single galaxy \
+                         does not have; set the viewing angle in `[rig]`"
+                    ));
+                }
+            }
+            validate_counts(&[
+                ("halo", counts.full.halo, counts.quick.halo),
+                ("disk", counts.full.disk, counts.quick.disk),
+            ])?;
+            (2, false) // halo 0, disk 1
+        }
         ModelSpec::DiskNfw {
             galaxy1,
             galaxy2,
@@ -916,7 +1004,7 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
                 ("halo2", counts.full.halo2, counts.quick.halo2),
                 ("disk2", counts.full.disk2, counts.quick.disk2),
             ])?;
-            4
+            (4, true)
         }
         ModelSpec::NfwMerger {
             galaxy1,
@@ -929,29 +1017,49 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
                 ("halo1", counts.full.halo1, counts.quick.halo1),
                 ("halo2", counts.full.halo2, counts.quick.halo2),
             ])?;
-            2
+            (2, true)
         }
     };
 
-    // Orbit: `encounter::validate_orbit`, as a Result.
-    let OrbitSpec {
+    // Orbit: present exactly when the model has two galaxies to put on one. A
+    // missing `[orbit]` must not silently default to some encounter nobody wrote,
+    // and an `[orbit]` on a single galaxy is a dead knob (S1).
+    let orbit = match (wants_orbit, s.orbit) {
+        (true, None) => {
+            return Err(
+                "this model kind needs an `[orbit]` table (the two galaxies' relative                  Kepler encounter)"
+                    .into(),
+            )
+        }
+        (false, Some(_)) => {
+            return Err(
+                "a single-galaxy model kind takes no `[orbit]` — there is nothing to                  orbit; the viewing angle lives in `[rig]`"
+                    .into(),
+            )
+        }
+        (_, orbit) => orbit,
+    };
+    // …and when present, `encounter::validate_orbit` as a Result.
+    if let Some(OrbitSpec {
         eccentricity: e,
         pericenter: peri,
         separation: sep,
-    } = s.orbit.ok_or("scenario needs an [orbit] table")?;
-    positive(e, "orbit eccentricity")?;
-    positive(peri, "orbit pericenter")?;
-    if sep < peri {
-        return Err(format!(
-            "orbit separation ({sep}) must be >= the pericenter ({peri})"
-        ));
-    }
-    if e < 1.0 {
-        let apo = peri * (1.0 + e) / (1.0 - e);
-        if sep > apo * (1.0 + 1e-12) {
+    }) = orbit
+    {
+        positive(e, "orbit eccentricity")?;
+        positive(peri, "orbit pericenter")?;
+        if sep < peri {
             return Err(format!(
-                "orbit separation ({sep}) exceeds the apocenter ({apo}) of the bound orbit (e={e})"
+                "orbit separation ({sep}) must be >= the pericenter ({peri})"
             ));
+        }
+        if e < 1.0 {
+            let apo = peri * (1.0 + e) / (1.0 - e);
+            if sep > apo * (1.0 + 1e-12) {
+                return Err(format!(
+                    "orbit separation ({sep}) exceeds the apocenter ({apo}) of the bound                      orbit (e={e})"
+                ));
+            }
         }
     }
 
@@ -1577,7 +1685,20 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
             );
             (state, unit_mass, info, None)
         }
-        ModelSpec::DiskPlummerSingle { .. } => todo!("S1: single-galaxy IC sampling"),
+        // S1 (unfurling-argent-arms): ONE disk in ONE live halo, driving the
+        // `ExponentialDisk` IC directly — no `DiskCollision`, no orbit, no
+        // orientation (there is no orbital plane to be oriented against).
+        ModelSpec::DiskPlummerSingle { galaxy, counts } => {
+            let c = if quick { counts.quick } else { counts.full };
+            let halo = Plummer::new(G, galaxy.halo.mass, galaxy.halo.scale);
+            let disk = disk_galaxy(galaxy, halo);
+            let state = disk.sample(c.halo, c.disk, spec.seed);
+            // The brightness unit is the disk particle mass, as for the pair kinds:
+            // disk flux is set by disk MASS, not by how finely it is sampled.
+            let unit_mass = galaxy.disk_mass / c.disk as f64;
+            let info = single_disk_info(&state, &c, unit_mass, galaxy, &disk, &spec.sim);
+            (state, unit_mass, info, None)
+        }
         ModelSpec::NfwMerger {
             galaxy1,
             galaxy2,
@@ -1870,6 +1991,37 @@ fn sample_disks_gas<H: SphericalHalo, S>(
     let state = collision.sample_gas(c.halo1, c.disk1, c.gas1, c.halo2, c.disk2, c.gas2, seed);
     let stellar_particle_mass = (1.0 - gas.fraction) * g1.disk_mass / c.disk1 as f64;
     (state, stellar_particle_mass)
+}
+
+/// The console readout for a single-galaxy scenario (S1). Quotes the run length in
+/// **rotations at R = 2R_d** as well as sim-time: that is the unit S0 measured
+/// everything in ("do the arms persist over ≥ 5 rotations?"), and it is the only
+/// form comparable across disk masses and scale lengths. The steps-per-rotation it
+/// prints alongside is the number S0's dt-refinement study put a floor under.
+fn single_disk_info(
+    state: &State,
+    c: &SingleDiskCounts,
+    disk_particle_mass: f64,
+    g: &DiskGalaxySpec<PlummerSpec>,
+    disk: &ExponentialDisk<Plummer>,
+    sim: &SimSpec,
+) -> String {
+    let r_ref = 2.0 * g.scale_length;
+    let t_orbit = std::f64::consts::TAU * r_ref / disk.circular_velocity(r_ref);
+    let t_total = sim.n_steps as f64 * sim.dt;
+    format!(
+        "IC: {} particles (halo {} + disk {}), disk particle mass {disk_particle_mass:.3e}; \
+         disk/halo = {:.2}, Q_0 = {}, eps={}; T={t_total:.0} = {:.1} rotations at R={r_ref} \
+         (T_orb={t_orbit:.3}, {:.0} steps/rotation)",
+        state.len(),
+        c.halo,
+        c.disk,
+        g.disk_mass / g.halo.mass,
+        g.toomre_q.map_or("cold".to_string(), |q| q.to_string()),
+        sim.eps,
+        t_total / t_orbit,
+        t_orbit / sim.dt,
+    )
 }
 
 fn truncated_nfw(h: &NfwSpec) -> TruncatedNfw {

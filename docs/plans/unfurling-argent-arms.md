@@ -542,6 +542,20 @@ Everything below is **contingent on S0**, and S0's result may reorder it.
     piece of work this measurement uncovered, and it is one brute O(N²) loop with
     three existing spatial structures in-repo that could replace it.
 
+  **⚠ Unrelated pre-existing flake found while gating S2** (recorded here because
+  it will otherwise be rediscovered as a phantom regression): `galaxy-render`'s
+  GPU tests fail intermittently with
+  `RenderError::MissingFeature("FLOAT32_BLENDABLE")`. `Renderer::new()` requests
+  its **own** wgpu adapter per call, while `galaxy-gpu` shares one via a
+  `OnceLock`; libtest runs tests within a binary on parallel threads, so the
+  concurrent adapter requests race. **Signature: a different random GPU test
+  fails each run** — observed 4 gate runs, 4 distinct victims — so if the failing
+  test name keeps changing, it is this and not a regression in the named test.
+  Workaround, verified 2/2 clean against 4/4 failing:
+  `cargo test -p galaxy-render -- --test-threads=1` (the rest of the workspace,
+  123 binaries, is green in parallel). The real fix — give `galaxy-render` the
+  same shared device — is **not done**; it is a separate crate and outside S2.
+
 - **S3 — blue arms via star formation.** The chain exists (`natal-ember-forge`
   S1–S6, `[look.age]`) but is tuned to a *sprinkle*: `gasrich-sf` forms **329
   stars** over an entire merger. Blue arms need newborns to be a visually

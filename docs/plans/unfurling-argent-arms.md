@@ -134,6 +134,45 @@ several × the shot-noise floor and **persists over ≥ 5 rotations** rather tha
 decaying back into it. Persistent recurrent transients count as success;
 this is a real disk behavior, not a compromise.
 
+### S0 PRECONDITION RESULT (measured 2026-08-10): the timestep is calibrated, and the heating is real
+
+Before sweeping anything, the experiment had to rule out its own worst
+confounder: **an under-resolved timestep heats a disk exactly like live-halo shot
+noise does.** Had that gone unchecked, S0 could have concluded "heating erases
+the arms" when the truth was "the integrator did." Same seed, same N (2000 disk
++ 4000 halo), 2 rotations, `--steps-per-rotation` refined 16×:
+
+| steps/rotation | dt | energy drift at t = 16 | σ_R at t = 16 |
+| --- | --- | --- | --- |
+| 100 | 0.080 | **+1.8e-2** (monotonic climb) | 0.2495 |
+| 400 | 0.020 | +1.8e-4 | 0.2479 |
+| 1600 | 0.005 | −3.2e-4 | 0.2404 |
+
+Two readings, and they point opposite ways — which is the whole value of the
+check:
+
+1. **The integrator needed fixing.** At 100 steps/rotation energy climbs 1.8%
+   monotonically — that run was heating itself. 400 steps/rotation is 100×
+   better and 1600 buys nothing further, so **dt is converged at ~400
+   steps/rotation** (`dt ≈ 0.02` here, and it scales with T_orb so it follows the
+   model). That is now the sweep default, chosen from data rather than from a
+   `dt·v/ε` hand-wave.
+2. **The heating is NOT the integrator.** σ_R rises 0.143 → ~0.24 over two
+   rotations and is essentially *unchanged* across a 16× dt refinement
+   (0.2495/0.2479/0.2404). So the heating S0 is worried about is physical or
+   particle-noise in origin, and survives into the real question: **does its rate
+   fall with N?** (Two-body relaxation ∝ 1/N — if it does not fall, the
+   external-potential precondition is the answer.)
+
+That reordered the sweep on the advisor's call: **N is the dominant axis, so the
+N-ladder runs first.** The (disk fraction, Q) variations only mean something if
+heating flattens with N; if Q still doubles per rotation at the top rung, those
+sub-sweeps would be measuring noise.
+
+A side benefit worth keeping: the measured Q at t = 0 comes out at 1.0–1.3
+against the IC's `Q₀ = 1.2` — an independent check that `toomre_q_profile`'s
+estimator is sound, using the IC's own target as the oracle.
+
 **If it fails:** the honest answer is *"this needs an analytic external-potential
 term first."* That is a bounded, nameable piece of work (a `ForceSolver` that
 adds a closed-form halo `g` — the IC already computes exactly this analytic `g`

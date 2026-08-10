@@ -75,6 +75,7 @@ use std::process::Command;
 
 use galaxy_core::{DVec3, Species, State};
 use galaxy_grade::{grade_file, BloomConfig, GradeConfig, ToneMap};
+use galaxy_ic::{ExponentialDisk, Plummer};
 use galaxy_render::camera::DEFAULT_MARGIN;
 use galaxy_render::{smooth_envelope, write_exr, Camera, CameraPath, RenderConfig, Renderer};
 use galaxy_renderprep::{
@@ -85,6 +86,7 @@ use galaxy_solvers::sph::{
     density_adaptive, density_fixed, max_stable_dt, reference_density, DensityConfig, Eos,
     HashGrid, HydroParams, SUPPORT,
 };
+use galaxy_solvers::BarnesHut;
 use galaxy_xtask::simulate::simulate_snapshots;
 use galaxy_xtask::spec::{
     build_scenario, parse_scenario_toml, preset, Rig, Scenario, ScenarioSpec,
@@ -92,7 +94,7 @@ use galaxy_xtask::spec::{
 use galaxy_xtask::{
     accel_max_rel_vs_direct, framing_radius, parse_movie_args, parse_regrade_args, per_frame_radii,
     per_particle_grav_dt, rung_spread, ColorModeArg, DispersionPalette, ScenarioArg,
-    AMDAHL_GASRICH_PERICENTER, DEFAULT_BLOOM_LEVELS, DEFAULT_BLOOM_RADIUS, DENSITY_K, THETA,
+    AMDAHL_GASRICH_PERICENTER, DEFAULT_BLOOM_LEVELS, DEFAULT_BLOOM_RADIUS, DENSITY_K, G, THETA,
     W_HYDRO_DROP_FINEST,
 };
 use glam::Vec3;
@@ -193,6 +195,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // factor lever (b)'s ~2.24× hangs on (I0 measured only gas CFL). No sim, no render.
     if args.first().map(String::as_str) == Some("grav-rung-spread") {
         return grav_rung_spread_cmd(&args[1..]);
+    }
+
+    // `isolated-disk` is S0's runner (docs/plans/unfurling-argent-arms.md): evolve
+    // ONE exponential disk in its live Plummer halo — no companion, no gas — and
+    // write snapshots. Deliberately NOT a scenario preset: S0 has to answer whether
+    // arms grow at all before the spec grows a single-galaxy model kind (S1).
+    if args.first().map(String::as_str) == Some("isolated-disk") {
+        return isolated_disk_cmd(&args[1..]);
+    }
+
+    // `arm-strength` is S0's measurement: the m-fold Fourier amplitude per radial
+    // bin per snapshot, against its shot-noise floor, plus the σ_R/σ_z/Q heating
+    // readout that explains a null result. No sim, no render.
+    if args.first().map(String::as_str) == Some("arm-strength") {
+        return arm_strength_cmd(&args[1..]);
     }
 
     let quick = std::env::var_os("GALAXY_MOVIE_QUICK").is_some();
@@ -1762,6 +1779,462 @@ fn report_grav_snapshot(
         );
     }
     println!();
+    Ok(())
+}
+
+// --- S0: the isolated-disk arm experiment (unfurling-argent-arms) --------------
+
+/// S0's runner: evolve ONE warm exponential disk in its live Plummer halo and
+/// write snapshots. No companion, no gas, no render.
+///
+/// This drives the `ExponentialDisk` IC directly rather than going through a
+/// scenario preset, and that is deliberate: S0 has to establish whether a
+/// self-gravitating disk grows arms *at all* before `spec.rs` grows a
+/// single-galaxy model kind (S1). Building the preset first would sink the
+/// plumbing cost into a question that might come back "no".
+///
+/// The defaults invert the shipped `disk`/`gasrich` presets on exactly the two
+/// knobs that suppress spiral structure there: the disk is **near-maximal**
+/// (`--disk-mass 0.4` against a unit halo, vs the presets' deliberately
+/// submaximal 0.15) and **cool** (`--q 1.2`, vs 1.5). Everything else is a
+/// straight lift.
+///
+/// Usage: `isolated-disk <out_dir> [--n-disk N] [--n-halo N] [--disk-mass M]
+/// [--halo-mass M] [--halo-scale A] [--scale-length RD] [--q Q] [--rotations R]
+/// [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S]`.
+fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    const USAGE: &str = "usage: isolated-disk <out_dir> [--n-disk N] [--n-halo N] \
+         [--disk-mass M] [--halo-mass M] [--halo-scale A] [--scale-length RD] [--q Q] \
+         [--rotations R] [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S]";
+    let mut out: Option<PathBuf> = None;
+    let (mut n_disk, mut n_halo) = (20_000_usize, 40_000_usize);
+    // A near-maximal disk: the arms' energy source. The shipped presets' 0.15 is
+    // chosen to make the disk a passive tracer of a dominant halo — the opposite
+    // of what S0 is asking.
+    let (mut disk_mass, mut halo_mass, mut halo_scale) = (0.4_f64, 1.0_f64, 1.0_f64);
+    let (mut scale_length, mut q) = (0.5_f64, 1.2_f64);
+    let (mut rotations, mut steps_per_rotation, mut snapshots) = (8.0_f64, 400.0_f64, 40_u64);
+    // Softening scales with resolution, not with the old 17k-particle presets:
+    // ε = 0.05 there would smear the very structure being looked for.
+    let mut eps = 0.02_f64;
+    let mut seed = 0x00C0_FFEE_u64;
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |flag: &str| -> Result<String, String> {
+            it.next()
+                .cloned()
+                .ok_or(format!("{flag} needs a value\n{USAGE}"))
+        };
+        macro_rules! num {
+            ($flag:expr, $slot:expr) => {{
+                $slot = val($flag)?
+                    .parse()
+                    .map_err(|_| format!("{} must be a number", $flag))?
+            }};
+        }
+        match a.as_str() {
+            "--n-disk" => num!("--n-disk", n_disk),
+            "--n-halo" => num!("--n-halo", n_halo),
+            "--disk-mass" => num!("--disk-mass", disk_mass),
+            "--halo-mass" => num!("--halo-mass", halo_mass),
+            "--halo-scale" => num!("--halo-scale", halo_scale),
+            "--scale-length" => num!("--scale-length", scale_length),
+            "--q" => num!("--q", q),
+            "--rotations" => num!("--rotations", rotations),
+            "--steps-per-rotation" => num!("--steps-per-rotation", steps_per_rotation),
+            "--snapshots" => num!("--snapshots", snapshots),
+            "--eps" => num!("--eps", eps),
+            "--seed" => num!("--seed", seed),
+            other if out.is_none() => out = Some(PathBuf::from(other)),
+            other => return Err(format!("unexpected argument `{other}`\n{USAGE}").into()),
+        }
+    }
+    let out = out.ok_or_else(|| format!("no output directory given\n{USAGE}"))?;
+    for (name, v) in [
+        ("--disk-mass", disk_mass),
+        ("--halo-mass", halo_mass),
+        ("--halo-scale", halo_scale),
+        ("--scale-length", scale_length),
+        ("--q", q),
+        ("--rotations", rotations),
+        ("--steps-per-rotation", steps_per_rotation),
+        ("--eps", eps),
+    ] {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(format!("{name} must be positive and finite (got {v})").into());
+        }
+    }
+    if n_disk == 0 || snapshots == 0 {
+        return Err("--n-disk and --snapshots must be non-zero".into());
+    }
+
+    let halo = Plummer::new(G, halo_mass, halo_scale);
+    let r_max = 4.0 * scale_length;
+    let disk = ExponentialDisk::new(disk_mass, scale_length, 0.1 * scale_length, r_max, halo)
+        .with_toomre_q(q);
+
+    // Time the run in ROTATIONS at 2 scale lengths — the disk body, where arms
+    // live. Quoting wall-clock in orbits (not sim-time) is what makes "do the arms
+    // PERSIST?" answerable across different masses and scale lengths.
+    let r_ref = 2.0 * scale_length;
+    let v_ref = disk.circular_velocity(r_ref);
+    let t_orbit = std::f64::consts::TAU * r_ref / v_ref;
+    let n_steps = (rotations * steps_per_rotation).round().max(1.0) as u64;
+    let dt = t_orbit / steps_per_rotation;
+    let snapshot_every = (n_steps / snapshots).max(1);
+
+    let mut state = disk.sample(n_halo, n_disk, seed);
+    let n = state.len();
+    println!(
+        "S0 isolated-disk (docs/plans/unfurling-argent-arms.md)\n\
+         out            {}\n\
+         particles      {n} total ({n_disk} disk + {n_halo} halo)\n\
+         disk           M = {disk_mass}, R_d = {scale_length}, r_max = {r_max}, Q_0 = {q}\n\
+         halo           Plummer M = {halo_mass}, a = {halo_scale}  (disk/halo = {:.2})\n\
+         timing         {rotations} rotations at R = {r_ref} (v_c = {v_ref:.4}, \
+             T_orb = {t_orbit:.4})\n\
+                        dt = {dt:.5} ({steps_per_rotation} steps/rotation), \
+             {n_steps} steps, snapshot every {snapshot_every}\n\
+         softening      eps = {eps}\n",
+        out.display(),
+        disk_mass / halo_mass,
+    );
+
+    let mut solver = BarnesHut::new(G, eps, THETA);
+    let mut integ = galaxy_core::LeapfrogKdk::new();
+    let bg = galaxy_core::StaticBackground;
+    let cfg = galaxy_sim::SimConfig {
+        dt,
+        n_steps,
+        snapshot_every,
+        softening: eps,
+        rng_seed: seed,
+        config_hash: 0,
+        units: "nbody-G1".to_string(),
+        sf: None,
+    };
+    std::fs::create_dir_all(&out)?;
+    let mut sink = galaxy_sim::DirectorySink::new(&out)?;
+    let t0 = std::time::Instant::now();
+    let summary = galaxy_sim::run(&mut state, &mut solver, &mut integ, &bg, &cfg, &mut sink)?;
+    println!(
+        "ran {} steps to t = {:.3} ({} snapshots) in {:.1} s\n\
+         next: galaxy-xtask arm-strength {}",
+        summary.steps,
+        summary.final_time,
+        summary.snapshots_emitted,
+        t0.elapsed().as_secs_f64(),
+        out.display(),
+    );
+    Ok(())
+}
+
+/// S0's measurement: the `m`-fold spiral amplitude per radial bin per snapshot,
+/// always reported against its shot-noise floor, plus the σ_R / σ_z / Q heating
+/// readout that tells a null result apart from a heated one.
+///
+/// The disk population is selected by `Progenitor(1)` (the tag `ic/src/disk.rs`
+/// gives disk particles; halo particles are `Progenitor(0)`). Measuring the halo
+/// too would bury the signal: it is a hot, thick, axisymmetric background whose
+/// only contribution is to drive every amplitude toward zero.
+///
+/// # `--energy`: the control on the whole measurement
+///
+/// σ_R rising is the headline heating readout, but on its own it is ambiguous:
+/// an under-resolved timestep heats a disk exactly like live-halo shot noise
+/// does, and S0 would then write down "heating erases the arms" when the honest
+/// answer is "the timestep did." Total energy `E = KE + PE` (with the SOFTENED
+/// potential, matching the force — DESIGN/CLAUDE gotcha) is the standard control:
+/// it is conserved *through* physical heating, which only moves energy from
+/// ordered rotation into random motion, so drift in `E` indicts the INTEGRATOR
+/// specifically. Off by default because it is O(N²) per snapshot — affordable at
+/// the low rungs of the N-ladder, where the timestep is calibrated, and pointless
+/// to repeat at the top once `dt` is fixed.
+///
+/// Usage: `arm-strength <snapshots_dir | snapshot.snap> [--m M] [--bins B]
+/// [--rmax R] [--detail K] [--energy] [--eps E]`.
+fn arm_strength_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    const USAGE: &str =
+        "usage: arm-strength <snapshots_dir | snapshot.snap> [--m M] [--bins B] [--rmax R] \
+         [--detail K] [--energy] [--eps E]";
+    let mut path: Option<PathBuf> = None;
+    let (mut m, mut bins, mut detail) = (2_u32, 12_usize, 3_usize);
+    let mut r_max: Option<f64> = None;
+    let mut energy = false;
+    // Must MATCH the run's softening or the potential no longer pairs with the
+    // force that produced the trajectory, and the "drift" is just a mismatch.
+    let mut eps = 0.02_f64;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |flag: &str| -> Result<String, String> {
+            it.next()
+                .cloned()
+                .ok_or(format!("{flag} needs a value\n{USAGE}"))
+        };
+        match a.as_str() {
+            "--m" => m = val("--m")?.parse().map_err(|_| "--m must be an integer")?,
+            "--bins" => {
+                bins = val("--bins")?
+                    .parse()
+                    .map_err(|_| "--bins must be an integer")?
+            }
+            "--detail" => {
+                detail = val("--detail")?
+                    .parse()
+                    .map_err(|_| "--detail must be an integer")?
+            }
+            "--rmax" => {
+                r_max = Some(
+                    val("--rmax")?
+                        .parse()
+                        .map_err(|_| "--rmax must be a number")?,
+                )
+            }
+            "--energy" => energy = true,
+            "--eps" => {
+                eps = val("--eps")?
+                    .parse()
+                    .map_err(|_| "--eps must be a number")?
+            }
+            other if path.is_none() => path = Some(PathBuf::from(other)),
+            other => return Err(format!("unexpected argument `{other}`\n{USAGE}").into()),
+        }
+    }
+    let path = path.ok_or_else(|| format!("no snapshot given\n{USAGE}"))?;
+    if bins == 0 || m == 0 {
+        return Err("--bins and --m must be non-zero".into());
+    }
+
+    let files: Vec<PathBuf> = if path.is_dir() {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(&path)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "snap"))
+            .collect();
+        v.sort(); // snapshot_<step:08>.snap → lexicographic == time order
+        if v.is_empty() {
+            return Err(format!("no .snap files under {}", path.display()).into());
+        }
+        v
+    } else {
+        vec![path.clone()]
+    };
+
+    // The disk population, and the measurement radius. Default r_max is the disk's
+    // 95th-percentile radius AT t = 0 — fixed once, so a later expansion of the
+    // disk cannot silently move the goalposts between snapshots.
+    let disk_of = |s: &State| -> Vec<bool> { s.progenitor.iter().map(|p| p.0 == 1).collect() };
+    let (_, first) = galaxy_io::read_file(&files[0])?;
+    let sel0 = disk_of(&first);
+    let mut radii: Vec<f64> = first
+        .pos
+        .iter()
+        .zip(&sel0)
+        .filter(|(_, &k)| k)
+        .map(|(p, _)| p.x.hypot(p.y))
+        .collect();
+    if radii.is_empty() {
+        return Err("no disk particles (Progenitor(1)) in the first snapshot".into());
+    }
+    radii.sort_by(f64::total_cmp);
+    let r_max = r_max.unwrap_or_else(|| radii[(0.95 * radii.len() as f64) as usize]);
+    if r_max.is_nan() || r_max <= 0.0 {
+        return Err(format!("--rmax must be positive (got {r_max})").into());
+    }
+
+    println!(
+        "S0 arm-strength — do spiral arms grow, and do they SURVIVE?\n\
+         (docs/plans/unfurling-argent-arms.md)\n\
+         source     {}\n\
+         snapshots  {}\n\
+         population {} disk particles (Progenitor(1)); halo excluded\n\
+         binning    m = {m}, {bins} bins over R = 0 .. {r_max:.3} (disk P95 at t=0)\n",
+        path.display(),
+        files.len(),
+        radii.len(),
+    );
+
+    // The time series: one row per snapshot. `A/floor` is the verdict column — an
+    // amplitude is a detection only relative to the axisymmetric noise it sits on.
+    if energy {
+        println!(
+            "  (--energy: O(N^2) total energy per snapshot at eps = {eps}, the INTEGRATOR\n\
+             \x20  control — drift here means the timestep, not the physics, is heating the disk)"
+        );
+    }
+    println!(
+        "  {:<24} {:>7} {:>9} {:>8} {:>9} {:>9} {:>9} {:>9}{}",
+        "snapshot",
+        "t",
+        "peak A_m",
+        "at R",
+        "A/floor",
+        "mean sig_R",
+        "sig_z",
+        "min Q",
+        if energy {
+            format!("{:>13}{:>10}", "E_tot", "dE/|E0|")
+        } else {
+            String::new()
+        }
+    );
+    struct Row {
+        time: f64,
+        peak: f64,
+        peak_ratio: f64,
+        file: PathBuf,
+    }
+    let mut rows = Vec::new();
+    let mut e0: Option<f64> = None;
+    for f in &files {
+        let (_, s) = galaxy_io::read_file(f)?;
+        let sel = disk_of(&s);
+        let profile = galaxy_xtask::arm_profile(&s, &sel, m, bins, r_max);
+        let q = galaxy_xtask::toomre_q_profile(&profile, G);
+
+        // Peak over bins of the amplitude-to-floor RATIO, not of the raw
+        // amplitude: a sparse outer bin can post a large amplitude that is pure
+        // noise, and the ratio is what disqualifies it.
+        let mut peak = (0.0_f64, 0.0_f64, 0.0_f64); // (ratio, amplitude, radius)
+        for b in &profile {
+            if b.count == 0 || b.noise_floor <= 0.0 {
+                continue;
+            }
+            let ratio = b.amplitude / b.noise_floor;
+            if ratio > peak.0 {
+                peak = (ratio, b.amplitude, 0.5 * (b.r_lo + b.r_hi));
+            }
+        }
+        let occupied: Vec<&galaxy_xtask::ArmBin> = profile.iter().filter(|b| b.count > 0).collect();
+        let mean_of = |f: &dyn Fn(&galaxy_xtask::ArmBin) -> f64| -> f64 {
+            if occupied.is_empty() {
+                return f64::NAN;
+            }
+            occupied.iter().map(|b| f(b)).sum::<f64>() / occupied.len() as f64
+        };
+        let min_q = q
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .fold(f64::INFINITY, f64::min);
+        // Energy over EVERY particle (halo included): the integrator control is a
+        // property of the whole system, not of the population being measured.
+        let e_col = if energy {
+            let ke: f64 = s
+                .vel
+                .iter()
+                .zip(&s.mass)
+                .map(|(v, &m)| 0.5 * m * v.length_squared())
+                .sum();
+            let e = ke + galaxy_solvers::potential::potential_energy_parallel(&s, G, eps);
+            let base = *e0.get_or_insert(e);
+            format!("{e:>13.6e}{:>10.2e}", (e - base) / base.abs())
+        } else {
+            String::new()
+        };
+        let name = f.file_name().and_then(|s| s.to_str()).unwrap_or("?");
+        println!(
+            "  {name:<24} {:>7.2} {:>9.4} {:>8.3} {:>9.1} {:>9.4} {:>9.4} {:>9.2}{e_col}",
+            s.time,
+            peak.1,
+            peak.2,
+            peak.0,
+            mean_of(&|b| b.sigma_r),
+            mean_of(&|b| b.sigma_z),
+            min_q,
+        );
+        rows.push(Row {
+            time: s.time,
+            peak: peak.1,
+            peak_ratio: peak.0,
+            file: f.clone(),
+        });
+    }
+
+    // Radial detail for a few snapshots, evenly spaced across the run. This is
+    // where a BAR is told from a SPIRAL: same amplitude, but a bar's phase is flat
+    // in radius while a spiral's winds.
+    // Evenly spaced across the run, endpoints included: `--detail 3` over 40
+    // snapshots gives first / middle / last.
+    let picks: Vec<usize> = match detail {
+        0 => Vec::new(),
+        _ if rows.len() <= detail => (0..rows.len()).collect(),
+        1 => vec![rows.len() - 1],
+        d => (0..d).map(|i| i * (rows.len() - 1) / (d - 1)).collect(),
+    };
+    for i in picks {
+        let (_, s) = galaxy_io::read_file(&rows[i].file)?;
+        let sel = disk_of(&s);
+        let profile = galaxy_xtask::arm_profile(&s, &sel, m, bins, r_max);
+        let q = galaxy_xtask::toomre_q_profile(&profile, G);
+        println!(
+            "\n  --- t = {:.2} ({}) ---\n  {:>7} {:>7} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>7}",
+            s.time,
+            rows[i]
+                .file
+                .file_name()
+                .and_then(|x| x.to_str())
+                .unwrap_or("?"),
+            "R",
+            "count",
+            "A_m",
+            "floor",
+            "A/floor",
+            "phase",
+            "sig_R",
+            "Sigma",
+            "Q"
+        );
+        for (b, qq) in profile.iter().zip(&q) {
+            let ratio = if b.noise_floor > 0.0 {
+                b.amplitude / b.noise_floor
+            } else {
+                f64::NAN
+            };
+            println!(
+                "  {:>7.3} {:>7} {:>8.4} {:>8.4} {:>8.1} {:>8.3} {:>8.4} {:>8.4} {:>7.2}",
+                0.5 * (b.r_lo + b.r_hi),
+                b.count,
+                b.amplitude,
+                b.noise_floor,
+                ratio,
+                b.phase,
+                b.sigma_r,
+                b.surface_density,
+                qq,
+            );
+        }
+    }
+
+    if rows.len() > 2 {
+        // The S0 success criterion, stated in the plan BEFORE the run: the
+        // amplitude must rise well clear of the floor AND still be there at the
+        // end. Growth that decays back into the noise is the numerical-heating
+        // failure this whole experiment exists to detect.
+        let peak_ratio = rows.iter().map(|r| r.peak_ratio).fold(0.0, f64::max);
+        let late = &rows[rows.len().saturating_sub(rows.len() / 3).max(1)..];
+        let late_mean = late.iter().map(|r| r.peak_ratio).sum::<f64>() / late.len() as f64;
+        let peak_at = rows
+            .iter()
+            .max_by(|a, b| a.peak_ratio.total_cmp(&b.peak_ratio))
+            .map(|r| r.time)
+            .unwrap_or(f64::NAN);
+        println!(
+            "\nVERDICT INPUTS (the criterion is in the plan, fixed before the run)\n\
+             peak A/floor        {peak_ratio:.1}× at t = {peak_at:.2} (peak amplitude {:.4})\n\
+             late-run A/floor    {late_mean:.1}× (mean over the last third, t >= {:.2})\n\
+             retention           {:.0}% of peak\n\n\
+             Read it as: amplitudes within ~2x of the floor are NON-detections (the\n\
+             measured value is the vector sum of pattern and noise, so it is biased UP\n\
+             near the floor). A large peak that decays back toward the floor is arms\n\
+             being erased -- cross-check the sig_R column: rising sig_R with falling A\n\
+             is numerical heating, flat sig_R with no A is a too-stable disk (which is\n\
+             dial-fixable, unlike heating).",
+            rows.iter().map(|r| r.peak).fold(0.0, f64::max),
+            late.first().map(|r| r.time).unwrap_or(f64::NAN),
+            100.0 * late_mean / peak_ratio.max(f64::MIN_POSITIVE),
+        );
+    }
     Ok(())
 }
 

@@ -5,6 +5,7 @@ pub mod cfl_guard;
 pub mod simulate;
 pub mod spec;
 
+use std::f64::consts::{PI, TAU};
 use std::path::PathBuf;
 
 use crate::simulate::Backend;
@@ -24,6 +25,11 @@ pub const G: f64 = 1.0;
 pub const THETA: f64 = 0.5;
 /// Per-particle peak brightness, so dense cores additively saturate.
 pub const PEAK_BRIGHTNESS: f32 = 0.3;
+/// Toomre's stability coefficient for a COLLISIONLESS (stellar) disk, `Q = σ_R κ
+/// / (3.36 G Σ)` — π is the gas value. Mirrors `ic/src/disk.rs`'s private
+/// `TOOMRE_FACTOR` so a measured Q is directly comparable to the `toomre_q` a
+/// scenario's IC was built with.
+pub const TOOMRE_FACTOR: f64 = 3.36;
 /// kNN neighbour count for every density-driven feature (M3.6/M6a tuning).
 pub const DENSITY_K: usize = 32;
 /// Density brightness-boost strength (M6a tuning).
@@ -844,7 +850,32 @@ impl AmdahlBlock {
 ///
 /// Panics if `pos` and `mass` differ in length. An empty input returns `(0, 0)`.
 pub fn fourier_mode(pos: &[DVec3], mass: &[f64], m: u32) -> (f64, f64) {
-    todo!("S0: mass-weighted azimuthal Fourier mode")
+    assert_eq!(
+        pos.len(),
+        mass.len(),
+        "fourier_mode: {} positions vs {} masses",
+        pos.len(),
+        mass.len()
+    );
+    let total: f64 = mass.iter().sum();
+    if total <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let (mut re, mut im) = (0.0_f64, 0.0_f64);
+    for (p, &w) in pos.iter().zip(mass) {
+        // Azimuth in the disk plane; z is projected out (the disk is the z = 0
+        // plane by construction — see `arm_profile`).
+        let arg = m as f64 * p.y.atan2(p.x);
+        re += w * arg.cos();
+        im += w * arg.sin();
+    }
+    let amplitude = re.hypot(im) / total;
+    if m == 0 {
+        // C_0 = Σm/Σm = 1, and a monopole has no orientation.
+        return (amplitude, 0.0);
+    }
+    let period = TAU / m as f64;
+    (amplitude, (im.atan2(re) / m as f64).rem_euclid(period))
 }
 
 /// The amplitude a perfectly axisymmetric disk of `n` equal-mass particles still
@@ -857,7 +888,11 @@ pub fn fourier_mode(pos: &[DVec3], mass: &[f64], m: u32) -> (f64, f64) {
 /// noise, so it is biased UP near the floor — treat amplitudes within ~2× of the
 /// floor as non-detections, not as weak arms.
 pub fn shot_noise_floor(n: usize) -> f64 {
-    todo!("S0: 1/sqrt(N) axisymmetric-disk noise floor")
+    if n == 0 {
+        0.0
+    } else {
+        1.0 / (n as f64).sqrt()
+    }
 }
 
 /// One radial bin's spiral + kinematic diagnostics (S0). The spiral verdict reads
@@ -913,14 +948,102 @@ pub struct ArmBin {
 /// disk along +Z (`ic/src/disk.rs`) and an isolated galaxy has no encounter to
 /// tilt it, so no inertia-tensor fit is needed. That assumption is the reason this
 /// is an isolated-disk tool and not a general one.
-pub fn arm_profile(
-    state: &State,
-    select: &[bool],
-    m: u32,
-    bins: usize,
-    r_max: f64,
-) -> Vec<ArmBin> {
-    todo!("S0: per-radial-bin spiral + kinematic profile")
+pub fn arm_profile(state: &State, select: &[bool], m: u32, bins: usize, r_max: f64) -> Vec<ArmBin> {
+    assert_eq!(
+        select.len(),
+        state.len(),
+        "arm_profile: selection mask is {} long, state is {}",
+        select.len(),
+        state.len()
+    );
+    assert!(bins > 0, "arm_profile needs at least one bin");
+    assert!(r_max > 0.0, "arm_profile needs a positive r_max");
+
+    let width = r_max / bins as f64;
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); bins];
+    for (i, &keep) in select.iter().enumerate() {
+        if !keep {
+            continue;
+        }
+        let p = state.pos[i];
+        let r = p.x.hypot(p.y);
+        if r > r_max {
+            continue; // dropped, never clamped into the outermost bin
+        }
+        // `r == r_max` lands one past the last bin by the division; clamp only
+        // that boundary case.
+        members[((r / width) as usize).min(bins - 1)].push(i);
+    }
+
+    members
+        .into_iter()
+        .enumerate()
+        .map(|(k, idx)| {
+            let (r_lo, r_hi) = (k as f64 * width, (k + 1) as f64 * width);
+            let mut bin = ArmBin {
+                r_lo,
+                r_hi,
+                count: idx.len(),
+                mass: 0.0,
+                amplitude: 0.0,
+                phase: 0.0,
+                noise_floor: shot_noise_floor(idx.len()),
+                surface_density: 0.0,
+                sigma_r: 0.0,
+                sigma_z: 0.0,
+                v_phi: 0.0,
+            };
+            if idx.is_empty() {
+                bin.noise_floor = 0.0;
+                return bin;
+            }
+
+            let pos: Vec<DVec3> = idx.iter().map(|&i| state.pos[i]).collect();
+            let mass: Vec<f64> = idx.iter().map(|&i| state.mass[i]).collect();
+            let total: f64 = mass.iter().sum();
+            bin.mass = total;
+            (bin.amplitude, bin.phase) = fourier_mode(&pos, &mass, m);
+            // FLAT annulus area — this is a surface density in the disk plane,
+            // which is what the Toomre criterion is defined against.
+            bin.surface_density = total / (PI * (r_hi * r_hi - r_lo * r_lo));
+            if total <= 0.0 {
+                return bin;
+            }
+
+            // Cylindrical decomposition about each particle's own azimuth: a
+            // Cartesian spread would mix the (large) streaming velocity into the
+            // (small) radial dispersion and read as spurious heating.
+            let cyl: Vec<(f64, f64, f64)> = idx
+                .iter()
+                .map(|&i| {
+                    let (p, v) = (state.pos[i], state.vel[i]);
+                    let phi = p.y.atan2(p.x);
+                    let (c, s) = (phi.cos(), phi.sin());
+                    (v.x * c + v.y * s, -v.x * s + v.y * c, v.z)
+                })
+                .collect();
+            // Mass-weighted moments throughout, matching `fourier_mode`: star
+            // formation converts gas in place, so a population can carry more
+            // than one particle mass and a plain mean would misweight it.
+            let mean = |f: &dyn Fn(&(f64, f64, f64)) -> f64| -> f64 {
+                cyl.iter().zip(&mass).map(|(c, &w)| w * f(c)).sum::<f64>() / total
+            };
+            let dispersion = |f: &dyn Fn(&(f64, f64, f64)) -> f64| -> f64 {
+                let mu = mean(f);
+                cyl.iter()
+                    .zip(&mass)
+                    .map(|(c, &w)| w * (f(c) - mu).powi(2))
+                    .sum::<f64>()
+                    .max(0.0)
+                    .sqrt()
+                    / total.sqrt()
+            };
+            bin.v_phi = mean(&|c: &(f64, f64, f64)| c.1);
+            bin.sigma_r = dispersion(&|c: &(f64, f64, f64)| c.0);
+            bin.sigma_z = dispersion(&|c: &(f64, f64, f64)| c.2);
+            bin
+        })
+        .collect()
 }
 
 /// Toomre's stability parameter per bin, `Q = σ_R κ / (3.36 G Σ)` — the single
@@ -938,7 +1061,42 @@ pub fn arm_profile(
 /// comparable to the `with_toomre_q` value the IC was built with — which is
 /// itself a check on this estimator.
 pub fn toomre_q_profile(bins: &[ArmBin], g: f64) -> Vec<f64> {
-    todo!("S0: binned Toomre Q from the measured rotation curve")
+    let centre = |b: &ArmBin| 0.5 * (b.r_lo + b.r_hi);
+    let omega = |b: &ArmBin| {
+        let r = centre(b);
+        if r > 0.0 {
+            b.v_phi / r
+        } else {
+            f64::NAN
+        }
+    };
+    (0..bins.len())
+        .map(|k| {
+            // The two edges have no central difference, and an empty bin has
+            // neither a Σ of its own nor a usable Ω for its neighbours' slope.
+            if k == 0 || k + 1 == bins.len() {
+                return f64::NAN;
+            }
+            let (lo, b, hi) = (&bins[k - 1], &bins[k], &bins[k + 1]);
+            if lo.count == 0 || b.count == 0 || hi.count == 0 || b.surface_density <= 0.0 {
+                return f64::NAN;
+            }
+            let dr = centre(hi) - centre(lo);
+            if dr <= 0.0 {
+                return f64::NAN;
+            }
+            let om = omega(b);
+            let d_om = (omega(hi) - omega(lo)) / dr;
+            // κ² = 4Ω² + 2ΩR·dΩ/dR — the form WITHOUT a 1/Ω, so a non-rotating
+            // bin falls out as κ² ≤ 0 (⇒ NaN) instead of dividing by zero.
+            let kappa_sq = 4.0 * om * om + 2.0 * om * centre(b) * d_om;
+            // NaN-safe: a NaN κ² (from a NaN Ω) must stay NaN, not slip through.
+            if kappa_sq.is_nan() || kappa_sq <= 0.0 {
+                return f64::NAN;
+            }
+            b.sigma_r * kappa_sq.sqrt() / (TOOMRE_FACTOR * g * b.surface_density)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1807,7 +1965,12 @@ mod tests {
     /// A ring of `n` particles at radius `r`, azimuths `φ(k)`, masses `w(k)`, all
     /// in the z = 0 plane and at rest — the substrate for the pure-geometry
     /// amplitude oracles.
-    fn ring(r: f64, n: usize, mut phi: impl FnMut(usize) -> f64, w: impl Fn(usize) -> f64) -> State {
+    fn ring(
+        r: f64,
+        n: usize,
+        mut phi: impl FnMut(usize) -> f64,
+        w: impl Fn(usize) -> f64,
+    ) -> State {
         let pos = (0..n)
             .map(|k| {
                 let a = phi(k);
@@ -1862,7 +2025,12 @@ mod tests {
     fn amplitude_is_mass_weighted_not_particle_counted() {
         // Masses 3 at φ=0 and 1 at φ=π. m = 1: |3·1 + 1·(−1)| / 4 = 1/2 — a
         // COUNT-weighted estimator would report 0 here, so this pins the weighting.
-        let s = ring(1.0, 2, |k| PI * k as f64, |k| if k == 0 { 3.0 } else { 1.0 });
+        let s = ring(
+            1.0,
+            2,
+            |k| PI * k as f64,
+            |k| if k == 0 { 3.0 } else { 1.0 },
+        );
         let (a1, phase) = fourier_mode(&s.pos, &s.mass, 1);
         assert!((a1 - 0.5).abs() < 1e-12, "A_1 = {a1}, want 0.5");
         // The surplus mass sits at φ = 0, so that is where the m=1 maximum points.
@@ -1887,7 +2055,11 @@ mod tests {
             },
         );
         let (a2, phase) = fourier_mode(&s.pos, &s.mass, 2);
-        assert!((a2 - eps / 2.0).abs() < 1e-12, "A_2 = {a2}, want {}", eps / 2.0);
+        assert!(
+            (a2 - eps / 2.0).abs() < 1e-12,
+            "A_2 = {a2}, want {}",
+            eps / 2.0
+        );
         assert!((phase - phi0).abs() < 1e-12, "phase = {phase}, want {phi0}");
     }
 
@@ -1901,7 +2073,10 @@ mod tests {
         let spun = ring(1.5, 9, |k| 0.4 * k as f64 + delta, |k| 1.0 + 0.2 * k as f64);
         let (a_b, p_b) = fourier_mode(&base.pos, &base.mass, 2);
         let (a_s, p_s) = fourier_mode(&spun.pos, &spun.mass, 2);
-        assert!((a_b - a_s).abs() < 1e-12, "amplitude must be rotation-invariant");
+        assert!(
+            (a_b - a_s).abs() < 1e-12,
+            "amplitude must be rotation-invariant"
+        );
         let period = PI; // 2π/m for m = 2
         let moved = (p_s - p_b).rem_euclid(period);
         assert!(
@@ -1926,7 +2101,10 @@ mod tests {
         let s = ring(1.0, n, |_| TAU * next(), |_| 1.0);
         let (a2, _) = fourier_mode(&s.pos, &s.mass, 2);
         let floor = shot_noise_floor(n);
-        assert!((floor - 0.01).abs() < 1e-12, "floor = {floor}, want 1/√10000");
+        assert!(
+            (floor - 0.01).abs() < 1e-12,
+            "floor = {floor}, want 1/√10000"
+        );
         assert!(
             a2 > 0.0 && a2 < 4.0 * floor,
             "random-phase A_2 = {a2} should sit at the {floor} floor, not above it"
@@ -2073,7 +2251,10 @@ mod tests {
         let sel = vec![true; rows.len()];
         let bins = arm_profile(&s, &sel, 2, 3, 3.0);
         assert!(bins[0].amplitude < 1e-12, "core should read axisymmetric");
-        assert!((bins[2].amplitude - 1.0).abs() < 1e-12, "outer ring is bisymmetric");
+        assert!(
+            (bins[2].amplitude - 1.0).abs() < 1e-12,
+            "outer ring is bisymmetric"
+        );
     }
 
     #[test]
@@ -2116,7 +2297,13 @@ mod tests {
 
     /// A synthetic profile with a prescribed rotation curve `v(R)`, uniform Σ and
     /// σ_R — everything `toomre_q_profile` reads, and nothing it does not.
-    fn curve_bins(n: usize, dr: f64, v: impl Fn(f64) -> f64, sigma_r: f64, sigma: f64) -> Vec<ArmBin> {
+    fn curve_bins(
+        n: usize,
+        dr: f64,
+        v: impl Fn(f64) -> f64,
+        sigma_r: f64,
+        sigma: f64,
+    ) -> Vec<ArmBin> {
         (0..n)
             .map(|k| {
                 let (r_lo, r_hi) = (k as f64 * dr, (k + 1) as f64 * dr);
@@ -2140,19 +2327,39 @@ mod tests {
 
     #[test]
     fn a_flat_rotation_curve_gives_kappa_root_two_omega() {
-        // v = const ⇒ Ω = v/R, dΩ/dR = −v/R² ⇒ κ² = 4Ω²(1 − ½) = 2Ω².
-        // So Q = σ_R·√2·Ω / (3.36·G·Σ) — hand-evaluated at the middle bin. This is
-        // the MW-like case (a flat curve is what "Milky-Way-like" means).
+        // The MW-like case (a flat curve is what "Milky-Way-like" means):
+        // v = const ⇒ Ω = v/R, dΩ/dR = −v/R² ⇒ κ² = 4Ω²(1 − ½) = 2Ω², i.e. κ = √2 Ω.
+        //
+        // But the estimator reads dΩ/dR from a CENTRAL DIFFERENCE over the bin
+        // centres, and that is not exact for a 1/R curve. It is exactly biased,
+        // which makes a sharper oracle available than a loose tolerance:
+        //   D = (Ω(R+h) − Ω(R−h))/2h = −v/(R²−h²) = Ω' / (1 − h²/R²)
+        //   ⇒ κ²_h = 4Ω² + 2ΩR·D = 2Ω²·(R² − 2h²)/(R² − h²)
+        // So the discretized κ² is pinned to 1e-12, and the O(h²) truncation is
+        // asserted separately by convergence — halving h must quarter the error.
         let (sigma_r, sigma, g, v) = (0.3, 0.25, 1.0, 2.0);
-        let bins = curve_bins(5, 1.0, |_| v, sigma_r, sigma);
-        let q = toomre_q_profile(&bins, g);
-        let rc = 2.5; // centre of bin 2
-        let omega = v / rc;
-        let want = sigma_r * (2.0_f64).sqrt() * omega / (3.36 * g * sigma);
+        let kappa_h = |h: f64, rc: f64| {
+            let omega = v / rc;
+            (2.0 * omega * omega * (rc * rc - 2.0 * h * h) / (rc * rc - h * h)).sqrt()
+        };
+        let q = toomre_q_profile(&curve_bins(5, 1.0, |_| v, sigma_r, sigma), g);
+        let rc = 2.5; // centre of bin 2, with neighbouring centres at ±h = ±1
+        let want = sigma_r * kappa_h(1.0, rc) / (3.36 * g * sigma);
+        assert!((q[2] - want).abs() < 1e-12, "Q = {}, want {want}", q[2]);
+
+        // And the continuum limit, with a tolerance justified by that same
+        // formula rather than picked: the relative κ error is ½·h²/(R²−h²), so at
+        // dr = 0.1 near R = 2.5 it is ~8e-4 — where the dr = 1 binning above is
+        // ~10% off. Refining the bins is what buys a trustworthy Q profile.
+        let dr = 0.1;
+        let fine = toomre_q_profile(&curve_bins(50, dr, |_| v, sigma_r, sigma), g);
+        let k = 24; // centre 2.45, comfortably interior
+        let rc_k = (k as f64 + 0.5) * dr;
+        let exact = sigma_r * (2.0_f64).sqrt() * (v / rc_k) / (3.36 * g * sigma);
+        let rel = (fine[k] - exact).abs() / exact;
         assert!(
-            (q[2] - want).abs() < 1e-9,
-            "Q = {}, want {want} (κ = √2 Ω)",
-            q[2]
+            rel < 1e-3,
+            "refined Q is {rel} off the continuum κ = √2 Ω; expected ~8e-4 at dr = {dr}"
         );
     }
 
@@ -2165,7 +2372,11 @@ mod tests {
         let bins = curve_bins(5, 0.5, |r| omega * r, sigma_r, sigma);
         let q = toomre_q_profile(&bins, g);
         let want = sigma_r * 2.0 * omega / (3.36 * g * sigma);
-        assert!((q[2] - want).abs() < 1e-9, "Q = {}, want {want} (κ = 2Ω)", q[2]);
+        assert!(
+            (q[2] - want).abs() < 1e-9,
+            "Q = {}, want {want} (κ = 2Ω)",
+            q[2]
+        );
     }
 
     #[test]
@@ -2186,7 +2397,10 @@ mod tests {
         assert!(q[0].is_nan(), "first bin has no left neighbour");
         assert!(q[4].is_nan(), "last bin has no right neighbour");
         assert!(q[3].is_nan(), "an empty bin has no Σ");
-        assert!(q[2].is_nan(), "a bin neighbouring an empty one has no dΩ/dR");
+        assert!(
+            q[2].is_nan(),
+            "a bin neighbouring an empty one has no dΩ/dR"
+        );
         assert!(q[1].is_finite(), "an interior bin with neighbours resolves");
     }
 }

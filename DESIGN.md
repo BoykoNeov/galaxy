@@ -1767,8 +1767,11 @@ late-time positions — N-body is chaotic).
     constants are placeholders until `[look.gas]` (M7f).
   - **Temperature-driven emission color (landed, incandescent-nebular-veil;
     D8 renegotiated).** Once the energy equation gave every gas particle an
-    evolved `u`, the emission color could come from the local temperature
-    `T ∝ u` instead of the flat `GasLook.color`. What the voxel payload gains
+    evolved internal energy `u` (the adiabatic EOS `P = (γ−1)ρu` and the
+    thermal integrator that carries it are documented in
+    `docs/plans/smoldering-thermal-ledger.md`, not here), the emission color
+    could come from the local temperature `T ∝ u` instead of the flat
+    `GasLook.color`. What the voxel payload gains
     is a physical FIELD, not a look knob: renderprep deposits the
     internal-energy MOMENT `N = Σ mⱼ·uⱼ·W` as a second `GasGrid`,
     co-registered with ρ (same dims, bounds, and per-particle `h`) off ONE
@@ -2038,10 +2041,12 @@ late-time positions — N-body is chaotic).
     some seeds grow a knot that drags it below 0.002 and trips CflGuard — so the
     preset's seed (`0x00C0_FFEE`) is chosen as one whose QUICK realization stays
     clean at dt = 0.005 (confirmed: full merger, no trip, frames show no clump).
-  - [still owed in M7c: the **full-res** merger render — its wall-clock is the
-    GPU-SPH gate (>~30 min ⇒ insert a GPU-SPH session). QUICK ~5 min does not predict
-    it (N ~2–3×, pixels 4×, voxels 8×); it is a deliberate user call, and now that
-    M7f tuned the look it is the money shot that actually shows gas.]
+  - [**resolved:** the full-res merger has since run several times over — under
+    the block-adaptive dt series (~48 min for 61 snapshots), again under
+    individual timesteps (1.71× that), and again adiabatic for the temperature
+    showpiece. Its wall-clock did trip the GPU-SPH gate, that session ran, and
+    GPU SPH is built but not yet a win at these N — see
+    `docs/plans/long-burning-beacon.md`.]
 
 ## Validation strategy
 

@@ -17,15 +17,16 @@ Governing sequence (user-locked):
 
 ## Phase 1 — M7 completion, reordered view-first
 
-M7a is landed. The remaining sessions run in this order:
+**PHASE 1 IS COMPLETE — M7a–M7f all landed.** The order they ran, kept for the
+record (and because the reorder argument below is still the reusable part):
 
-| Order | Session | One-liner | Depends on |
-|---|---|---|---|
-| 1 | **M7d** | Renderprep voxelization + frame-data v2 | M7a (landed) |
-| 2 | **M7e** | Volumetric raymarch + full star attenuation | M7d |
-| 3 | **M7b** | SPH forces + `GravitySph` + CFL sentinel + shock tube | M7a |
-| 4 | **M7c** | Gas-disk IC + evolve-and-stay-put + first gas merger | M7b |
-| 5 | **M7f** | scenario knobs, `gasrich` preset, tuning, showpiece | M7c + M7e |
+| Order | Session | One-liner | Depends on | Status |
+|---|---|---|---|---|
+| 1 | **M7d** | Renderprep voxelization + frame-data v2 | M7a (landed) | landed |
+| 2 | **M7e** | Volumetric raymarch + full star attenuation | M7d | landed |
+| 3 | **M7b** | SPH forces + `GravitySph` + CFL sentinel + shock tube | M7a | landed |
+| 4 | **M7c** | Gas-disk IC + evolve-and-stay-put + first gas merger | M7b | landed |
+| 5 | **M7f** | scenario knobs, `gasrich` preset, tuning, showpiece | M7c + M7e | landed |
 
 **Why the reorder is safe:** every M7d/M7e correctness gate is analytic or
 synthetic — single-particle kernel exactness, uniform-slab transmittance,
@@ -62,6 +63,23 @@ steps) for a complete merger sim.
 - **Otherwise** → GPU SPH is the M8-era opener on the physics track, on the
   standing "perf pass only if runtime actually hurts" posture.
 
+**RESOLVED — the session ran and GPU SPH is BUILT** (series
+`kindled-resident-cascade.md`, G1–G6): grid build + query, adaptive-h density,
+symmetric hydro force with Monaghan viscosity, the CFL reduction, and a
+GPU-resident no-readback minimum, wired onto `GpuResidentLeapfrog` behind
+`simulate_snapshots --gpu`. It is **correct but not yet a win**: at QUICK it is
+SLOWER than the CPU (52.5 s → 169.7 s), because 2500 gas is below the GPU
+crossover, the device is under-occupied, and the frozen coarse `h_max`
+over-gathers. **The performance verdict is deferred to large-N**, where it was
+always the point; it is blocked behind the D4 max-h LBVH endpoint and adaptive
+dt. So the standing posture holds — the CPU path is what ships, and the
+`--gpu` branch is opt-in. Two live incompatibilities, both fail loud rather
+than silently degrade: **adiabatic gas** (GPU adiabatic is deferred) and **star
+formation**. The one structural hazard to remember: the frozen `h_max` is only
+safe under CONTRACTION, so an expanding post-pericenter field silently breaks
+Newton's third law with no gate going red — mitigated by re-uploading per
+snapshot interval.
+
 ## Phase 2 — visual improvements (after M7f)
 
 Ordered by value-per-effort; all compatible with the landed M7 contracts.
@@ -85,8 +103,12 @@ Ordered by value-per-effort; all compatible with the landed M7 contracts.
    κ·0·ds = 0, a float no-op, so the gate is `assert_eq`), ±1 dilation is the
    correctness argument and the mip pyramid is pure perf (2.1× → 8.3×);
    `[look.gas].shadow_bake = "dda"` opt-in, which `gasrich` ships.
-2. **Camera / cinematics** — more rigs, orbit paths, presets. Orthogonal to
-   everything; cheap filler between larger sessions.
+2. **Camera / cinematics** — largely DELIVERED by the M6 series: the camera
+   rig, orbit-tilt/dolly paths, the perspective projection with world-space
+   vertex projection and surface-brightness-conserving 1/d² flux, and `[rig]`
+   as scenario data with presets. Still open as the cheap-filler it was always
+   meant to be: more rig kinds and shot-specific paths. Orthogonal to
+   everything.
 3. **HDR video encode** — long-standing deferral; EXR chain is ready for it.
 4. **Blender gas consumer** — Cycles volumetrics reading the frame-data v2
    gas block. DESIGN always named Cycles best-in-class here; this is the
@@ -106,6 +128,26 @@ Ordered by value-per-effort; all compatible with the landed M7 contracts.
    coupling, multi-stop physical color curves, frame-data v3 (item 4).
    **Open:** the 2026-07-14 full-res look-dev picks were never baked back into
    the preset — see that plan's Status section.
+7. **Grade + splat controls** — DONE, unlisted when this doc was written but
+   real visual-track work (plans `pinprick-starfield`, `render-more-controls`).
+   A flux-conserving screen-space PSF cap (`max_splat_px`) on BOTH projections;
+   grade LEVELS (black/white/gamma, neutral is bit-identical); and a **local
+   adaptive tonemap** — a per-pixel scalar gain from a large-σ low-pass of
+   exposed luminance, applied before the unchanged global curve, hue-exact and
+   never-brightening. The last one is the actual fix for the approach
+   "white-blob": that blob is star-splat PILING, not gas, so the flux-conserving
+   cap can only redistribute it, never reduce it. Baked as `[look.local_tone]`
+   (a GRADE section — whole-frame, not gas-gated); `gasrich` ships strength 2.0.
+8. **Star coloring dials** — DONE (plan in `dispersion-coloring-dials`):
+   `--color dispersion` colors STARS by local velocity dispersion σ_v (the
+   honest dynamical temperature of a collisionless system, T ∝ σ²), with two
+   orthogonal toggles — `--dispersion-palette blue-arms|blackbody` and
+   `--dispersion-reference full|luminous` (σ_ref over positive-σ rows only, so
+   `luminous` drops dark halo particles from the scale). Defaults keep the
+   shipped look. Note the deliberate NON-coupling: `blackbody` matches the gas
+   temperature scale, but the shipped default `blue-arms` inverts it (cold
+   tails blue, hot bulge amber) — stars and gas are on ONE scale only if you
+   ask for it.
 
 Standing rejection that shapes all of these: **no camera-dependent quantity
 at prep time** (the D9/Doppler-hue rule). Any visual feature must compute
@@ -117,7 +159,11 @@ axis.
 Two independent chains; interleave with Phase 2 as appetite dictates.
 
 **Chain A — gas physics depth** (strictly ordered):
-1. **GPU SPH** (if the Phase-1 gate didn't already pull it in).
+1. **GPU SPH** — **BUILT** (G1–G6, `kindled-resident-cascade.md`); see the
+   resolved Phase-1 gate above. Correct, opt-in `--gpu`, but slower than the
+   CPU at QUICK — the perf verdict is deferred to large-N and blocked behind
+   the D4 max-h LBVH endpoint. Not compatible with adiabatic gas or star
+   formation (both reject loud).
 2. **Energy equation** — **DONE** (series `smoldering-thermal-ledger.md`,
    E1–E4). Adiabatic EOS via an evolved per-particle internal energy `u`
    (the computationally-lighter variant, NOT the Springel–Hernquist entropy
@@ -125,9 +171,11 @@ Two independent chains; interleave with Phase 2 as appetite dictates.
    total energy as an oscillation-bounded conservation gate on the adiabatic
    *fixed-dt* path (D4 renegotiated below). E4 landed per-particle adiabatic
    CFL (`v_sig,i` with `c_s,i=√(γ(γ−1)u_i)`) and the positive-`u` floor
-   (bounded, reported leak). Unblocks temperature-dependent color (a separate
-   later visual session — needs a frame-data payload decision). Deferred:
-   GPU adiabatic, grad-h `f_i` terms, Balsara switch.
+   (bounded, reported leak). It unblocked temperature-dependent color, which
+   has since SHIPPED (Phase 2 item 6); the frame-data payload decision that
+   item owed came out as "in-memory moment grid, disk format stays v2" — the
+   D8 renegotiation below. Deferred: GPU adiabatic, grad-h `f_i` terms,
+   Balsara switch.
 3. **Radiative cooling/heating.**
 4. **Star formation** — **DONE** (series `natal-ember-forge.md`, S1–S6, plus a
    smooth-interp follow-up). Dense converging gas converts to collisionless

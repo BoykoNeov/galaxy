@@ -19,6 +19,7 @@ pub mod nfw_collision;
 pub mod nfw_truncated;
 pub mod orient;
 pub mod plummer;
+pub mod rigid_halo;
 
 pub use collision::Collision;
 pub use disk::ExponentialDisk;
@@ -31,3 +32,4 @@ pub use nfw_collision::NfwCollision;
 pub use nfw_truncated::TruncatedNfw;
 pub use orient::Orientation;
 pub use plummer::Plummer;
+pub use rigid_halo::RigidHalo;

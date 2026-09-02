@@ -6,12 +6,14 @@
 
 pub mod barnes_hut;
 pub mod direct_sum;
+pub mod external;
 pub mod lbvh;
 pub mod potential;
 pub mod sph;
 
 pub use barnes_hut::{BarnesHut, BuildMode, FlatNode, FlatTree, TreeGravity};
 pub use direct_sum::DirectSum;
+pub use external::ExternalField;
 pub use lbvh::{
     reference_aggregate, reference_flatten, reference_karras, reference_morton, reference_sort,
     KarrasAgg, KarrasTree, Lbvh, LbvhFlat, LbvhNode, MortonBounds, MortonReference, NO_PARENT,

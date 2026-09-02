@@ -45,6 +45,11 @@ pub trait SphericalHalo {
     /// Cumulative mass M(<r) enclosed within radius `r`.
     fn enclosed_mass(&self, r: f64) -> f64;
 
+    /// Gravitational potential Φ(r) ≤ 0 (zero at infinity), the integral of the
+    /// same M(<r) that `enclosed_mass` reports — `−dΦ/dr = G M(<r)/r²` is gated.
+    /// Feeds the rigid-halo energy diagnostic ([`crate::RigidHalo`]).
+    fn potential(&self, r: f64) -> f64;
+
     /// Draw `n` equal-mass particles in the zero-COM/zero-momentum frame, tagged
     /// `Progenitor(0)`. Deterministic in `seed`.
     fn sample(&self, n: usize, seed: u64) -> State;
@@ -63,6 +68,10 @@ impl SphericalHalo for Plummer {
     fn enclosed_mass(&self, r: f64) -> f64 {
         Plummer::enclosed_mass(self, r)
     }
+    fn potential(&self, r: f64) -> f64 {
+        let _ = r;
+        todo!("Plummer potential forward")
+    }
     fn sample(&self, n: usize, seed: u64) -> State {
         Plummer::sample(self, n, seed)
     }
@@ -80,6 +89,10 @@ impl SphericalHalo for Hernquist {
     }
     fn enclosed_mass(&self, r: f64) -> f64 {
         Hernquist::enclosed_mass(self, r)
+    }
+    fn potential(&self, r: f64) -> f64 {
+        let _ = r;
+        todo!("Hernquist potential forward")
     }
     fn sample(&self, n: usize, seed: u64) -> State {
         Hernquist::sample(self, n, seed)
@@ -101,6 +114,10 @@ impl SphericalHalo for Nfw {
     fn enclosed_mass(&self, r: f64) -> f64 {
         Nfw::enclosed_mass(self, r)
     }
+    fn potential(&self, r: f64) -> f64 {
+        let _ = r;
+        todo!("Nfw potential forward")
+    }
     fn sample(&self, n: usize, seed: u64) -> State {
         Nfw::sample(self, n, seed)
     }
@@ -118,6 +135,10 @@ impl SphericalHalo for TruncatedNfw {
     }
     fn enclosed_mass(&self, r: f64) -> f64 {
         TruncatedNfw::enclosed_mass(self, r)
+    }
+    fn potential(&self, r: f64) -> f64 {
+        let _ = r;
+        todo!("TruncatedNfw potential forward")
     }
     fn sample(&self, n: usize, seed: u64) -> State {
         TruncatedNfw::sample(self, n, seed)

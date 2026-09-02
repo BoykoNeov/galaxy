@@ -154,6 +154,25 @@ pub trait ForceSolver {
     }
 }
 
+/// A fixed, analytic **external potential** Φ_ext(x): a rigid mass model that
+/// pulls on every particle but is not itself made of particles and never moves.
+/// The standard tool for isolating disk dynamics from halo shot noise (a live
+/// N-body halo heats a disk by two-body relaxation; a rigid one cannot), for
+/// test-particle experiments (no self-gravity at all), and — the S0 contingency
+/// of `docs/plans/unfurling-argent-arms.md` — for running a self-gravitating disk
+/// without spending 2/3 of the particle budget on the halo.
+///
+/// Consumed by a decorating `ForceSolver` (`galaxy_solvers::ExternalField`) that
+/// adds `acceleration(x_i)` to the wrapped solver's forces and `Σ m_i·potential(x_i)`
+/// to its potential energy, so the energy diagnostic stays consistent with the
+/// force (`a = −∇Φ`). Implementors must keep that pair consistent — it is gated.
+pub trait ExternalPotential {
+    /// Acceleration `−∇Φ_ext` at `pos`. Must be finite everywhere (guard r = 0).
+    fn acceleration(&self, pos: DVec3) -> DVec3;
+    /// Potential `Φ_ext` at `pos` (zero at infinity for a finite-mass model).
+    fn potential(&self, pos: DVec3) -> f64;
+}
+
 /// Cosmological background. `StaticBackground` => a≡1, H≡0 (Newtonian).
 /// A Friedmann background (later) supplies a(t) and the Hubble drag term, which
 /// is where comoving integration attaches — the integrator interface is ready.

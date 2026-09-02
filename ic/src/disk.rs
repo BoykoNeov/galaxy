@@ -229,15 +229,19 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
     /// feature); only d lnκ/d lnR uses a central difference of the closed-form κ(R),
     /// confining the numerical derivative to this small drift correction.
     ///
-    /// Near `r_max` the `+h` finite-difference point can cross the truncation, where
-    /// `surface_density` drops the disk term from κ — a small kink in the drift there.
-    /// Disk particles are sparse at `r_max` and v̄_φ is clamped ≥ 0, so the resulting
-    /// drift near the edge is approximate; it does not affect the disk body.
+    /// The stencil never straddles the truncation: within `r_max·(1 − e^(−h))` of
+    /// the edge the central difference is evaluated at `r_max·e^(−h)` instead, so
+    /// both points stay inside the disk. Straddling puts the `+h` point where
+    /// `surface_density` has dropped the disk term from κ, which turned the
+    /// log-derivative into a jump and streamed the outermost shell at ~2× v_c
+    /// (caught by the warm-cuspy finiteness sweep). κ is smooth inside, so the
+    /// shifted stencil is the ordinary interior slope for that last 1e-5 shell.
     fn dlog_nu_sigma_r2(&self, r: f64) -> f64 {
         let dlog_sigma = -r / self.scale_length;
         let h = 1e-5_f64;
+        let r_eval = r.min(self.r_max * (-h).exp());
         let ln_kappa = |rr: f64| self.epicyclic_frequency(rr).ln();
-        let dlog_kappa = (ln_kappa(r * h.exp()) - ln_kappa(r * (-h).exp())) / (2.0 * h);
+        let dlog_kappa = (ln_kappa(r_eval * h.exp()) - ln_kappa(r_eval * (-h).exp())) / (2.0 * h);
         3.0 * dlog_sigma - 2.0 * dlog_kappa
     }
 

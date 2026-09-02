@@ -17,7 +17,8 @@ disk_mass = 0.12
 scale_length = 0.6
 hz_frac = 0.1
 rmax_frac = 3.0
-# cold: no toomre_q (warm-in-a-cusp is a scoped follow-up, DESIGN M5f)
+# cold: no toomre_q. Warm-in-a-cusp is now gated physics (docs/HURDLES.md H3);
+# the preset stays cold so the shipped movie is unchanged — flipping it is a look call.
 halo = { mvir = 1.0, rs = 1.0, c = 10.0, skirt = 3.0 } # r_vir = 10
 
 [model.galaxy2]

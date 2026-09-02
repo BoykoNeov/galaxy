@@ -1,0 +1,35 @@
+# Plan documents — index
+
+Each plan is a scoping + decision record for one series of sessions, written
+before the work and amended with measured results as it lands. Codenames are
+deliberate (a plan outlives the milestone number it started under); this index
+maps them to subjects. Status is as of the last edit of this file — the
+authoritative state of any item is the plan itself and the matching `DESIGN.md`
+milestone bullet.
+
+| Plan | Subject | Status |
+| --- | --- | --- |
+| `cinematic-toomre-bloom.md` | M6 — "the beautiful": asinh grade, bloom, Hermite 60 fps, camera rig, coloring v2, `scenario.toml` zoo, perspective camera | landed (M6a–g) |
+| `courant-quickening-cadence.md` | Global block-adaptive timestepping on the SPH path | landed |
+| `dazzling-dreaming-crescent.md` | M4b — CPU LBVH reference solver | landed |
+| `deep-orbiting-sunbeam.md` | M7 — "the breathing": isothermal SPH + volumetric dust-lane render | landed (M7a–f); riders in `long-burning-beacon` |
+| `hollow-lantern-stride.md` | DDA / hierarchical shadow bake | landed |
+| `incandescent-nebular-veil.md` | Temperature-dependent gas emission color | landed |
+| `kindled-resident-cascade.md` | GPU-SPH on the resident stepper | landed; **not a speed win at the measured N** (see S2 in `unfurling-argent-arms`) |
+| `laddered-ember-cadence.md` | Individual (per-particle rung) timesteps on the SPH path | landed |
+| `long-burning-beacon.md` | Long-horizon roadmap — M7 and beyond | living roadmap |
+| `luminous-morton-vanguard.md` | M4c — GPU Morton + bounding-box kernel | landed |
+| `natal-ember-forge.md` | Physical star formation (gas → star conversion) | landed; tuned to a "sprinkle" (329 stars per merger) — S3 re-tune open |
+| `pinprick-starfield.md` | Screen-space cap on splat size | landed |
+| `radiant-karras-lantern.md` | M4e — GPU Karras tree build + aggregation | landed |
+| `scattered-starlit-veil.md` | Single-scatter starlight on gas | landed |
+| `settling-cinder-vigil.md` | M7 review follow-ups — deferred perf/memory work | partially open |
+| `smoldering-thermal-ledger.md` | The energy equation (adiabatic SPH) | landed |
+| `stellar-nursery-glow.md` | Color stars by ambient gas density | landed |
+| `tinted-octree-lanterns.md` | Adaptive light clustering + scatter tint | landed |
+| `umbral-lantern-lattice.md` | Per-light shadow volumes | landed |
+| `unfurling-argent-arms.md` | A big MW-like disk galaxy with blue spiral arms (S0–S4) | S0 GO, S1 + S2 landed; **S3 (blue arms via SF) and S4 (hero render) open** |
+| `anchored-argent-keel.md` | Scientific-hurdle sweep: kd-tree kNN, warm disk in a cusp, rigid external potential, Balsara switch — and the plan that follows from them | landed (this session); next steps inside |
+
+The cross-cutting register of *open scientific problems* — as opposed to
+per-series plans — is [`../HURDLES.md`](../HURDLES.md).

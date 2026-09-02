@@ -5,6 +5,17 @@ offline, decoupled visualization pipeline. Start simple (collisionless,
 10^5–10^6 particles); keep the architecture open to gas (SPH) and full
 cosmological expansion (10^8 particles, comoving integration).
 
+## Navigation
+
+- This file: locked decisions, contracts, and the **milestone log** (append-only
+  lab notebook, one bullet per landing).
+- `docs/HURDLES.md` — the **open scientific problems** ledger (evidence,
+  mechanism, what is done, what decides it). Read it before choosing physics work.
+- `docs/plans/README.md` — index of the per-series plan docs (codename → subject
+  → status).
+- `gate.ps1` / `gate.sh` — the quality gate (fmt → clippy → test; `--no-gpu` on a
+  box without a wgpu adapter).
+
 ## Locked decisions
 
 - **Language:** Rust from the start. Data-oriented (SoA), `rayon` for CPU
@@ -107,10 +118,10 @@ renderer.
 
 ```
 galaxy/                     (cargo workspace)
-├─ core/         types, State (SoA), snapshot schema, ForceSolver/Integrator/Background traits — pure, no I/O
-├─ solvers/      DirectSum (oracle), BarnesHut (workhorse), FlatTree (stackless octree for GPU) (DONE)   [later: ParticleMesh, TreePM]
+├─ core/         types, State (SoA), snapshot schema, ForceSolver/Integrator/Background/ExternalPotential traits — pure, no I/O
+├─ solvers/      DirectSum (oracle), BarnesHut (workhorse), FlatTree (stackless octree for GPU), ExternalField (rigid analytic potential decorator), sph (isothermal/adiabatic SPH, Balsara switch) (DONE)   [later: ParticleMesh, TreePM]
 ├─ gpu/          GpuDirectSum — O(N²) direct sum; GpuTree — O(N log N) Barnes-Hut (CPU build + GPU stackless traverse); GpuLbvh / GpuLbvhFused — end-to-end GPU-resident Morton LBVH (multi-device reference / single-device fuse) (all f32, wgpu compute) (DONE) [later: cross-step state residency / TreePM / PM]
-├─ ic/           Plummer sphere, Hernquist + NFW cuspy halos (closed-form + numerical-Eddington DFs), exp-disk-in-halo (cold + warm Toomre-Q), two-galaxy Kepler collision (Plummer + disk-disk w/ spin-orbit orientation + NFW–NFW) (DONE) [later: cosmological ICs]
+├─ ic/           Plummer sphere, Hernquist + NFW cuspy halos (closed-form + numerical-Eddington DFs), exp-disk-in-halo (cold + warm Toomre-Q, in cored AND cuspy halos), RigidHalo (any halo as an external potential), two-galaxy Kepler collision (Plummer + disk-disk w/ spin-orbit orientation + NFW–NFW) (DONE) [later: cosmological ICs]
 ├─ io/           snapshot read/write: Rust-native versioned binary (DONE) [HDF5 behind a `validation` feature: later]
 ├─ sim/          headless engine: solver+integrator+IC+stepping loop → snapshots (DONE) [checkpoint/restart: later]
 ├─ renderprep/   snapshots → frame-data; spatial-tree kNN for local density/dispersion
@@ -291,6 +302,8 @@ late-time positions — N-body is chaotic).
     density ρ_i = k / ((4/3)π d_{k,i}³), self excluded, brute-force **O(N²)** — the
     *reference oracle*, exactly as `DirectSum`/`reference_sort` are for their fast paths; a
     grid/tree acceleration is the named follow-up, to be gated bit-for-bit against it.
+    [**Landed** (hurdle sweep, HURDLES H1): `knn_density` is now an exact kd-tree search
+    gated bit-for-bit against `reference_knn_density`; 146× at N = 40k.]
     - **Softening guards the frame against NaN.** The k-th NN distance is floored at
       `softening` **before** cubing, so collision cores / coincident particles yield a
       finite large density instead of `+∞ → NaN` that would poison a whole frame. `N ≤ k`
@@ -1052,7 +1065,9 @@ late-time positions — N-body is chaotic).
   - **Scope: the COLD disk** (no Toomre warmth this round). A cold disk on circular
     orbits is an equilibrium in *any* spherical potential — the honest first
     increment. The warm path leans on ρ(r), which **diverges** at a cusp, so warm-in
-    -a-cusp is a deliberate follow-up.
+    -a-cusp is a deliberate follow-up. [**Since settled** — the hurdle sweep below:
+    ρ enters only via the shell mass 4πR²ρ ∝ R → 0, and the warm cuspy disk is
+    gated analytically, statistically and dynamically; see `docs/HURDLES.md` H3.]
   - **Gates.** Analytic self-consistency: v_c(R) matches √(G·[M_halo(<R)+M_disk(<R)]/R)
     against **independently hand-derived** cuspy enclosed masses — Hernquist
     M(<r)=M r²/(r+a)² and the NFW closed form — the discriminating check that the
@@ -1105,7 +1120,8 @@ late-time positions — N-body is chaotic).
   - **Two cusp-forced choices in the scenario.** (1) The disks are **COLD**. The Plummer
     `disk` movie runs *warm* (Toomre Q≈1.5) to survive several orbits, but that knob
     reads ρ(r) — which **diverges at the cusp** — so warm-in-a-cusp stays the scoped
-    follow-up; a cold disk on circular orbits is an equilibrium in any spherical
+    follow-up [since gated as sound — HURDLES H3; the preset stays cold as a look
+    decision]; a cold disk on circular orbits is an equilibrium in any spherical
     potential, the honest increment. (2) The stabilizer is therefore **resolution, not
     warmth** (the M5f finding carries straight over): the halos are particle-heavy
     (nh 10000+8000 full, 5000+4000 quick — kept high *even in QUICK* so the low-N preview
@@ -1113,7 +1129,8 @@ late-time positions — N-body is chaotic).
     (between the disk movie's 0.05 and M5f's deep-cusp 0.01). Framed at **p70**, not
     p98, so the far-larger halo skirt (r_vir=10 vs disk r_max≈1.8) is cropped and the
     disk + tails fill the frame while the dim halo glows underneath.
-  - [next: the warm cuspy disk once ρ(r)'s cusp divergence is handled (unlocks Q≈1.5
+  - [next: the warm cuspy disk once ρ(r)'s cusp divergence is handled (DONE — hurdle
+    sweep, HURDLES H3; flipping the presets is the open scope call) (unlocks Q≈1.5
     survival over *several* orbits, i.e. a full merger rather than a single flyby); a
     `scenario.toml` front-end so these hardcoded scenarios become data.]
 - **Grade toolkit: asinh stretch + `regrade` loop + density boost ON (landed, M6a) —
@@ -1564,7 +1581,8 @@ late-time positions — N-body is chaotic).
     antisymmetric (the coefficient is bit-identical by `+` commutativity and
     Π_ij = Π_ji, the grad-average exactly negated); the unit gates use h_i ≠ h_j
     so an averaging bug can't hide behind equal h.
-  - **Monaghan (1992) artificial viscosity** (α=1, β=2; Balsara deferred):
+  - **Monaghan (1992) artificial viscosity** (α=1, β=2; Balsara switch landed later
+    as `HydroParams.balsara`, default off — hurdle sweep, HURDLES H4):
     Π_ij = (−α c̄ μ_ij + β μ_ij²)/ρ̄, μ = h̄(v_ij·r_ij)/(r² + 0.01 h̄²), active
     ONLY on approach (v_ij·r_ij < 0) — a receding pair is bit-identical to the
     inviscid case. Uses the velocities present at the call (v_{n+1/2}); the
@@ -2070,6 +2088,32 @@ late-time positions — N-body is chaotic).
     showpiece. Its wall-clock did trip the GPU-SPH gate, that session ran, and
     GPU SPH is built but not yet a win at these N — see
     `docs/plans/long-burning-beacon.md`.]
+
+- **Scientific-hurdle sweep (landed, plan `docs/plans/anchored-argent-keel.md`;
+  ledger `docs/HURDLES.md`).** Four hurdles the repo's own measurements had named,
+  each TDD with red gates committed first:
+  - **H1 — kd-tree kNN in renderprep.** The S2-measured pipeline ceiling (~3 h of
+    frame prep per 120k run, N^2.6) replaced by an exact kd-tree search, **bit-for-bit**
+    against the brute `reference_knn_*` oracle (order-statistic argument: the prune
+    is a valid lower bound, so no candidate that could lower d_k is skipped);
+    146× at N = 40k on 4 cores.
+  - **H3 — warm disk in a cusp, gated.** The M5f/M5g ρ-divergence caution does not
+    bite (4πR²ρ ∝ R → 0); κ/Ω → √3 is the cusp fingerprint (core → 2). Found and fixed:
+    the drift's d ln κ stencil straddled r_max and streamed the edge shell at 2× v_c.
+    Pinned caveat: constant-Q σ_R → 0 at the centre ⇒ negative drift inside ~0.66 Rd
+    (σ-sized); σ_R floor is the refinement.
+  - **H2 — rigid external potential.** `core::ExternalPotential` +
+    `solvers::ExternalField<S, P>` (decorator; `inner: None` = test particles) +
+    `ic::RigidHalo<H>` (+ `SphericalHalo::potential`, gated −dΦ/dr ≡ G M(<r)/r² on all
+    four models). A cold disk with zero halo particles holds one orbit at r_half 1.3%
+    (live band 20%); L_z at the tree's own O(θ²) leak. The S0 outer-disk heating
+    experiment (halo shot noise vs disk self-heating) is now runnable once the xtask
+    knob lands (plan N1).
+  - **H4 — Balsara shear switch** (`HydroParams.balsara`, default off, bit-identical):
+    < 3% of the viscous force/heating survives in curved shear, compressions keep
+    theirs, momentum at roundoff, GPU SPH entry points reject it loud.
+  - Structure: `gate.sh` (`--no-gpu`), `docs/plans/README.md`, `docs/HURDLES.md`,
+    the Navigation block above.
 
 ## Validation strategy
 

@@ -4,6 +4,14 @@ Headless Rust N-body engine for galaxy collisions, with an offline,
 file-decoupled visualization pipeline. Full architecture & decisions live in
 DESIGN.md — read it, don't duplicate it here.
 
+## Docs map
+- `DESIGN.md` — locked decisions, contracts, the append-only milestone log.
+- `docs/HURDLES.md` — the open **scientific problems** ledger (evidence → mechanism →
+  what decides it). Read it before picking physics work; add an entry when a run
+  teaches something the plans did not predict.
+- `docs/plans/README.md` — index of plan docs (codename → subject → status). A
+  series gets a plan doc before its first red test.
+
 ## Stack
 - Rust workspace (edition 2021). `glam` (DVec3 math), `rayon` (CPU parallel, later),
   `wgpu` (GPU render, later), `proptest` (property tests).
@@ -14,7 +22,9 @@ DESIGN.md — read it, don't duplicate it here.
 - Test:   `cargo test`   (single crate: `cargo test -p galaxy-core`)
 - Lint:   `cargo clippy --all-targets -- -D warnings`
 - Format: `cargo fmt`  /  check: `cargo fmt --check`
-- Gate:   `./gate.ps1` — the full quality gate (fmt → clippy → test), ordered
+- Gate:   `./gate.ps1` (Windows) / `./gate.sh` (Linux/macOS; `--no-gpu` skips the
+  GPU-gated suites on a box without a wgpu adapter — they fail LOUD by design) —
+  the full quality gate (fmt → clippy → test), ordered
   cheapest-fail-first so a format/lint slip costs seconds, not the whole test
   run. `-SkipTests` runs just fmt + clippy. Tests link `[profile.dev]
   opt-level = 2` (Cargo.toml): the compute-bound N-body/SPH proptests run ~9×

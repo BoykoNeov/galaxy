@@ -38,8 +38,10 @@ fn parse_npy(bytes: &[u8]) -> Npy {
     let raw = &bytes[preamble + header_len..];
     assert_eq!(raw.len() % 8, 0, "f8 data must be a multiple of 8 bytes");
     let data = raw
-        .chunks_exact(8)
-        .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| f64::from_le_bytes(*c))
         .collect();
 
     Npy {

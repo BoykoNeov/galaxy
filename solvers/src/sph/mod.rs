@@ -12,6 +12,7 @@
 //! `ForceSolver` trait takes `&State`, so a stored column could never be kept
 //! fresh and would go stale for every downstream consumer.
 
+pub mod balsara;
 pub mod cfl;
 pub mod density;
 pub mod divergence;
@@ -21,6 +22,7 @@ pub mod grid;
 pub mod kernel;
 pub mod reference;
 
+pub use balsara::{balsara_factors, velocity_curl};
 pub use cfl::{
     coupled_pairs, max_stable_dt, max_stable_dt_per_particle, validate_dt, CflViolation,
 };

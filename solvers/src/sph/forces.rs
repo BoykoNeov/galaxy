@@ -68,6 +68,15 @@ pub struct HydroParams {
     /// Regularization ε² in the `μ` denominator (`r² + ε²·h̄²`); default 0.01
     /// keeps `μ` finite for near-coincident approaching pairs.
     pub visc_eps2: f64,
+    /// Balsara (1995) shear switch: multiply `Π_ij` by `½(f_i + f_j)` with
+    /// `f_i = |∇·v|_i / (|∇·v|_i + |∇×v|_i + 10⁻⁴ c_i/h_i)` (see
+    /// [`balsara_factors`](super::balsara_factors)). Off by default — bit-identical
+    /// to the pre-switch force. ON is what a differentially-rotating gas disk needs:
+    /// plain Monaghan viscosity reads shear as approach and drives a spurious
+    /// angular-momentum transport (gas inflow, artificial heating) that the switch
+    /// removes while leaving genuine compressions (shocks, `f → 1`) untouched.
+    /// CPU-only in v1 — the GPU SPH kernels reject it loud.
+    pub balsara: bool,
 }
 
 impl Default for HydroParams {
@@ -77,6 +86,7 @@ impl Default for HydroParams {
             alpha: 1.0,
             beta: 2.0,
             visc_eps2: 0.01,
+            balsara: false,
         }
     }
 }

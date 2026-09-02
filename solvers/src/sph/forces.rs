@@ -22,6 +22,7 @@
 use galaxy_core::DVec3;
 use rayon::prelude::*;
 
+use super::balsara::balsara_factors;
 use super::grid::HashGrid;
 use super::kernel::{grad_w, SUPPORT};
 
@@ -235,6 +236,11 @@ struct HydroCtx<'a> {
     h_max: f64,
     grid: HashGrid,
     eos: HydroEos,
+    /// Balsara factors `f_i` when `params.balsara` is on (one extra div/curl
+    /// gather over ALL gas per call — also on the active path, where it is the
+    /// correct-but-unreduced choice; a persistent per-particle `f` scratch is the
+    /// named I7 refinement). `None` = the pre-switch force, textually untouched.
+    balsara: Option<Vec<f64>>,
 }
 
 impl<'a> HydroCtx<'a> {
@@ -283,6 +289,14 @@ impl<'a> HydroCtx<'a> {
             },
         };
 
+        let balsara = params.balsara.then(|| {
+            let cs: Vec<f64> = match &eos {
+                HydroEos::Isothermal { c_s, .. } => vec![*c_s; n],
+                HydroEos::Adiabatic { cs, .. } => cs.clone(),
+            };
+            balsara_factors(pos, vel, mass, rho, h, &cs)
+        });
+
         HydroCtx {
             pos,
             vel,
@@ -294,6 +308,7 @@ impl<'a> HydroCtx<'a> {
             h_max,
             grid,
             eos,
+            balsara,
         }
     }
 
@@ -348,7 +363,13 @@ impl<'a> HydroCtx<'a> {
                 let rho_bar = 0.5 * (rho[i] + rho[j]);
                 let mu = h_bar * vr / (r * r + params.visc_eps2 * h_bar * h_bar);
                 let c_bar = self.c_bar(i, j);
-                (-params.alpha * c_bar * mu + params.beta * mu * mu) / rho_bar
+                let pi_ij = (-params.alpha * c_bar * mu + params.beta * mu * mu) / rho_bar;
+                // Balsara switch: the symmetric ½(f_i+f_j) keeps Π_ij = Π_ji, so the
+                // pair force stays antisymmetric and central (momentum gates hold).
+                match &self.balsara {
+                    Some(f) => pi_ij * (0.5 * (f[i] + f[j])),
+                    None => pi_ij,
+                }
             } else {
                 0.0
             };

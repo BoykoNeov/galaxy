@@ -1397,6 +1397,11 @@ impl GpuResidentLeapfrog {
         hydro: HydroParams,
         density: DensityConfig,
     ) -> Result<Self, GpuError> {
+        assert!(
+            !hydro.balsara,
+            "the Balsara shear switch is CPU-only in v1 (the resident SPH kernel has no \
+             div/curl pass) — running it here would silently apply plain viscosity"
+        );
         let mut s = Self::new(g, softening, theta)?;
         s.sph = Some(Sph::new(&s.core.device, hydro, density));
         Ok(s)

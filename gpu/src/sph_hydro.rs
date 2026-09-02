@@ -333,6 +333,11 @@ impl GpuHydro {
         params: &HydroParams,
     ) -> Vec<DVec3> {
         let n = pos.len();
+        assert!(
+            !params.balsara,
+            "the Balsara shear switch is CPU-only in v1 (the GPU hydro kernel has no \
+             div/curl pass) — running it here would silently apply plain viscosity"
+        );
         assert_eq!(vel.len(), n, "vel length mismatch");
         assert_eq!(mass.len(), n, "mass length mismatch");
         assert_eq!(rho.len(), n, "rho length mismatch");

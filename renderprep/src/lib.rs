@@ -25,8 +25,8 @@ pub use coloring::{
     age_colors, compression_colors, dispersion_colors, initial_radius_colors, RadialRamp,
 };
 pub use density::{
-    density_boost, density_sizes, knn_density, knn_neighbourhood, velocity_dispersion,
-    DensityColoring, SizeByDensity,
+    density_boost, density_sizes, knn_density, knn_neighbourhood, reference_knn_density,
+    reference_knn_neighbourhood, velocity_dispersion, DensityColoring, SizeByDensity,
 };
 pub use frame::{FrameData, FrameError, FrameHeader};
 pub use gasgrid::{

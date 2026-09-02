@@ -385,6 +385,7 @@ dependencies = [
  "galaxy-core",
  "galaxy-solvers",
  "glam",
+ "proptest",
  "rayon",
  "thiserror",
 ]

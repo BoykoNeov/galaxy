@@ -68,6 +68,26 @@ pub struct SizeByDensity {
     pub max_frac: f32,
 }
 
+/// Brute-force **O(N²)** reference for [`knn_density`] — the oracle the fast
+/// (tree) estimator is gated against bit-for-bit, per the `reference_*` house
+/// pattern (`reference_morton`/`reference_sort`/`reference_density`). Same
+/// semantics, same sentinels; never the production path.
+pub fn reference_knn_density(positions: &[DVec3], k: usize, softening: f64) -> Vec<f64> {
+    let _ = (positions, k, softening);
+    todo!("brute-force k-NN density reference")
+}
+
+/// Brute-force **O(N²)** reference for [`knn_neighbourhood`] (densities bit-for-bit
+/// [`reference_knn_density`], plus any valid k-nearest index set on exact ties).
+pub fn reference_knn_neighbourhood(
+    positions: &[DVec3],
+    k: usize,
+    softening: f64,
+) -> (Vec<f64>, Vec<Vec<usize>>) {
+    let _ = (positions, k, softening);
+    todo!("brute-force k-NN neighbourhood reference")
+}
+
 /// k-th nearest-neighbour local **number density** for every particle:
 /// `ρ_i = k / ((4/3)π d_{k,i}³)`, with `d_{k,i}` the distance from `i` to its k-th
 /// nearest neighbour (self excluded) floored at `softening` before cubing.

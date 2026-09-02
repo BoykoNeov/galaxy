@@ -25,7 +25,7 @@ fn read_png16(path: &std::path::Path) -> (u32, u32, Vec<[u16; 3]>) {
     assert_eq!(info.bit_depth, png::BitDepth::Sixteen);
     // 16-bit samples are big-endian in the output buffer.
     let mut px = Vec::new();
-    for chunk in buf[..info.buffer_size()].chunks_exact(6) {
+    for chunk in buf[..info.buffer_size()].as_chunks::<6>().0 {
         px.push([
             u16::from_be_bytes([chunk[0], chunk[1]]),
             u16::from_be_bytes([chunk[2], chunk[3]]),

@@ -550,7 +550,9 @@ impl GpuHydro {
         let data = slice.get_mapped_range();
         let flat = bytemuck::cast_slice::<u8, f32>(&data);
         let out: Vec<DVec3> = flat[..3 * n]
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64))
             .collect();
         drop(data);

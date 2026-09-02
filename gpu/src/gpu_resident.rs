@@ -1088,7 +1088,9 @@ impl Sph {
         enc.copy_buffer_to_buffer(&res.gas_acc, 0, &res.gas_acc_readback, 0, bytes);
         queue.submit([enc.finish()]);
         let flat = map_read_f32(device, &res.gas_acc_readback, 3 * n_gas);
-        flat.chunks_exact(3)
+        flat.as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| DVec3::new(c[0] as f64, c[1] as f64, c[2] as f64))
             .collect()
     }

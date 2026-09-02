@@ -69,7 +69,7 @@ impl ForceSolver for Mock {
         0.123
     }
     fn max_stable_dt_per_particle(&self, state: &State) -> Vec<f64> {
-        (0..state.len()).map(|i| 0.1 * (i + 1) as f64).collect()
+        (0..state.len()).map(|i| (i + 1) as f64 / 10.0).collect()
     }
     fn coupled_pairs(&self, _state: &State) -> Vec<(usize, usize)> {
         vec![(0, 2)]

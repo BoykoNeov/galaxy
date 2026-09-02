@@ -69,8 +69,7 @@ impl SphericalHalo for Plummer {
         Plummer::enclosed_mass(self, r)
     }
     fn potential(&self, r: f64) -> f64 {
-        let _ = r;
-        todo!("Plummer potential forward")
+        Plummer::potential(self, r)
     }
     fn sample(&self, n: usize, seed: u64) -> State {
         Plummer::sample(self, n, seed)
@@ -91,8 +90,7 @@ impl SphericalHalo for Hernquist {
         Hernquist::enclosed_mass(self, r)
     }
     fn potential(&self, r: f64) -> f64 {
-        let _ = r;
-        todo!("Hernquist potential forward")
+        Hernquist::potential(self, r)
     }
     fn sample(&self, n: usize, seed: u64) -> State {
         Hernquist::sample(self, n, seed)
@@ -115,8 +113,7 @@ impl SphericalHalo for Nfw {
         Nfw::enclosed_mass(self, r)
     }
     fn potential(&self, r: f64) -> f64 {
-        let _ = r;
-        todo!("Nfw potential forward")
+        Nfw::potential(self, r)
     }
     fn sample(&self, n: usize, seed: u64) -> State {
         Nfw::sample(self, n, seed)
@@ -137,8 +134,7 @@ impl SphericalHalo for TruncatedNfw {
         TruncatedNfw::enclosed_mass(self, r)
     }
     fn potential(&self, r: f64) -> f64 {
-        let _ = r;
-        todo!("TruncatedNfw potential forward")
+        TruncatedNfw::potential(self, r)
     }
     fn sample(&self, n: usize, seed: u64) -> State {
         TruncatedNfw::sample(self, n, seed)

@@ -4,21 +4,21 @@
 //! Gates:
 //!   - closed-form acceleration and potential for Plummer and Hernquist, hand
 //!     forms written inline; the origin is finite (a = 0, Φ(0) finite);
-//!   - for every halo model the (g, Φ) pair is CONSISTENT: −dΦ/dr by central
-//!     difference equals |a| — the property the energy diagnostic depends on;
+//!   - for every halo model the (g, Φ) pair is CONSISTENT: dΦ/dr by central
+//!     difference equals G M(<r)/r² = |a| — the property the energy diagnostic
+//!     depends on;
 //!   - |a| = G M(<r)/r² against each model's own enclosed mass (truncated NFW has
 //!     no closed form; this ties the field to the mass profile the disk IC uses);
 //!   - the payoff: a cold disk with ZERO halo particles, self-gravitating under
 //!     Barnes-Hut inside a rigid Plummer halo, holds equilibrium over an orbit —
 //!     and, with no halo shot noise, holds it TIGHTER than the live-halo gate
-//!     (`disk_stability.rs`: r_half < 0.20); L_z about the origin is conserved to
-//!     roundoff because a spherical rigid field exerts no torque;
+//!     (`disk_stability.rs`: r_half < 0.20); the rigid field exerts no torque, so
+//!     L_z is held to the tree's own O(θ²) monopole leak, 20× under the live band;
 //!   - test-particle mode: a negligible-mass disk in the rigid halo is a set of
 //!     exact circular orbits, so every particle's cylindrical radius stays put.
 
 use galaxy_core::{
-    DVec3, ExternalPotential, ForceSolver, Integrator, LeapfrogKdk, Progenitor, State,
-    StaticBackground,
+    DVec3, ExternalPotential, Integrator, LeapfrogKdk, Progenitor, State, StaticBackground,
 };
 use galaxy_ic::{ExponentialDisk, Hernquist, Nfw, Plummer, RigidHalo, SphericalHalo, TruncatedNfw};
 use galaxy_solvers::{BarnesHut, ExternalField};
@@ -60,16 +60,17 @@ fn hernquist_rigid_field_matches_the_closed_form() {
     assert!(h.potential(DVec3::ZERO).is_finite());
 }
 
-/// −dΦ/dr by central difference must equal G M(<r)/r² = |a| for every model.
+/// dΦ/dr by central difference must equal G M(<r)/r² = |a| for every model: Φ
+/// rises outward toward zero, so the radial acceleration is `a_r = −dΦ/dr = −G M/r²`.
 fn assert_field_consistent<H: SphericalHalo + Copy>(name: &str, halo: H, radii: &[f64]) {
     let rigid = RigidHalo(halo);
     for &r in radii {
         let dr = 1e-5 * r;
-        let minus_dphi = -(halo.potential(r + dr) - halo.potential(r - dr)) / (2.0 * dr);
+        let dphi_dr = (halo.potential(r + dr) - halo.potential(r - dr)) / (2.0 * dr);
         let g_enc = G * halo.enclosed_mass(r) / (r * r);
         assert!(
-            (minus_dphi - g_enc).abs() < 1e-6 * g_enc,
-            "{name}: −dΦ/dr = {minus_dphi} vs G M(<r)/r² = {g_enc} at r = {r}"
+            (dphi_dr - g_enc).abs() < 1e-6 * g_enc,
+            "{name}: dΦ/dr = {dphi_dr} vs G M(<r)/r² = {g_enc} at r = {r}"
         );
         // And the field itself: radial, inward, magnitude G M(<r)/r², Φ forwarded.
         let p = DVec3::new(r, 0.0, 0.0);
@@ -162,47 +163,66 @@ fn cold_disk_in_a_rigid_plummer_halo_holds_equilibrium_without_halo_particles() 
     }
     eprintln!("rigid-halo cold disk: dE {max_e:.2e} dLz {max_lz:.2e} r_half {max_rh:.3} r90 {max_r90:.3} rms-z ratio {max_rz:.2}");
     assert!(max_e < 0.01, "energy not conserved: {max_e:e}");
-    // A spherical rigid field exerts no torque about the origin: L_z is conserved
-    // to the integrator's roundoff, not merely to a few percent.
-    assert!(max_lz < 1e-9, "L_z not conserved: {max_lz:e}");
-    // No halo shot noise ⇒ tighter than the live-halo band (0.20).
-    assert!(max_rh < 0.10, "half-mass radius drifted: {max_rh}");
-    assert!(max_r90 < 0.10, "90% radius drifted: {max_r90}");
+    // A spherical rigid field exerts no torque about the origin, so what is left
+    // is the TREE's own leak: Barnes-Hut monopole forces are not pairwise
+    // antisymmetric, so the disk's self-gravity carries an O(θ²) internal torque
+    // (measured 1.3e-4 at θ = 0.5; DirectSum would be roundoff). Still 20× under
+    // the live-halo band (2e-2), which is dominated by halo shot noise.
+    assert!(max_lz < 1e-3, "L_z not conserved: {max_lz:e}");
+    // No halo shot noise ⇒ far tighter than the live-halo band (0.20): measured
+    // 0.013 / 0.026.
+    assert!(max_rh < 0.05, "half-mass radius drifted: {max_rh}");
+    assert!(max_r90 < 0.05, "90% radius drifted: {max_r90}");
     assert!(max_rz < 3.0, "disk puffed up: {max_rz}");
 }
 
 #[test]
-fn test_particle_disk_in_a_rigid_halo_is_a_set_of_circular_orbits() {
-    // A negligible-mass disk: v_c is the halo's alone, and with self-gravity OFF
-    // each particle rides an exact circular orbit in the rigid field. Cylindrical
-    // radii stay within the small z-induced wobble (v_c was set at cylindrical R,
-    // the particle sits at spherical √(R²+z²): an O((z/R)²) ≲ 1% effect).
+fn test_particle_disk_in_a_rigid_halo_conserves_every_particle_s_energy_and_l() {
+    // A negligible-mass disk with self-gravity OFF: each particle moves in the
+    // rigid spherical field alone, so its OWN energy ½v² + Φ(r) and angular-momentum
+    // vector are exact invariants (leapfrog: bounded E oscillation, L to roundoff).
+    // That is the honest test-particle gate. The naive one — "every cylindrical
+    // radius stays put" — is confounded by the IC: `sample(0, n)` recentres the
+    // disk on its own COM, which for a lone disk shifts it off the rigid centre by
+    // O(R/√N) (a sloshing mode; 5% at N = 400, 0.25% at the 40k production
+    // count), so radii are only gated loosely on the outer disk.
     let halo = Plummer::new(G, 1.0, 1.0);
-    let d = ExponentialDisk::new(1e-9, 0.5, 0.02, 2.0, halo);
-    let mut s = d.sample(0, 400, SEED);
+    let d = ExponentialDisk::new(1e-9, 0.5, 0.005, 2.0, halo);
+    let n = 4000;
+    let mut s = d.sample(0, n, SEED);
+    let rigid = RigidHalo(halo);
     let mut solver: ExternalField<BarnesHut, RigidHalo<Plummer>> =
-        ExternalField::test_particles(RigidHalo(halo));
+        ExternalField::test_particles(rigid);
     let mut integ = LeapfrogKdk::new();
     let bg = StaticBackground;
+    let energy = |p: DVec3, v: DVec3| 0.5 * v.length_squared() + rigid.potential(p);
+    let e0: Vec<f64> = (0..n).map(|i| energy(s.pos[i], s.vel[i])).collect();
+    let l0: Vec<DVec3> = (0..n).map(|i| s.pos[i].cross(s.vel[i])).collect();
     let r0: Vec<f64> = s
         .pos
         .iter()
         .map(|p| (p.x * p.x + p.y * p.y).sqrt())
         .collect();
     let dt = 0.005;
+    let (mut max_de, mut max_dl, mut max_dr) = (0.0_f64, 0.0_f64, 0.0_f64);
     for _ in 0..2000 {
         integ.step(&mut s, &mut solver, &bg, dt);
-        for (i, p) in s.pos.iter().enumerate() {
-            let r = (p.x * p.x + p.y * p.y).sqrt();
-            assert!(
-                ((r - r0[i]) / r0[i]).abs() < 0.03,
-                "particle {i}: R {r} vs R0 {} — not a circular orbit",
-                r0[i]
-            );
+        for i in 0..n {
+            max_de = max_de.max(((energy(s.pos[i], s.vel[i]) - e0[i]) / e0[i]).abs());
+            max_dl = max_dl.max((s.pos[i].cross(s.vel[i]) - l0[i]).length() / l0[i].length());
+            if r0[i] > 0.3 {
+                let r = (s.pos[i].x * s.pos[i].x + s.pos[i].y * s.pos[i].y).sqrt();
+                max_dr = max_dr.max(((r - r0[i]) / r0[i]).abs());
+            }
         }
     }
-    // And the field's energy is conserved for the ensemble.
-    let mut acc = vec![DVec3::ZERO; s.len()];
-    solver.accelerations(&s, &mut acc);
-    assert!(acc.iter().all(|a| a.is_finite()));
+    eprintln!("test-particle disk: max |dE/E| {max_de:.2e} max |dL|/L {max_dl:.2e} max |dR|/R {max_dr:.3}");
+    // Leapfrog energy error is O((Ω dt)²) ≈ 5e-5 here; L is exact for a central force.
+    assert!(max_de < 1e-3, "per-particle energy drifted: {max_de:e}");
+    assert!(
+        max_dl < 1e-12,
+        "per-particle angular momentum drifted: {max_dl:e}"
+    );
+    // Outer-disk radii: the COM slosh (~0.8% at N = 4000) plus the O((z/R)²) wobble.
+    assert!(max_dr < 0.05, "outer-disk radii wandered: {max_dr}");
 }

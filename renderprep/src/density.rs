@@ -17,9 +17,23 @@
 //! cores, the Plummer centre) yield a finite large density rather than `+∞ → NaN`
 //! that would poison the whole frame.
 //!
-//! `knn_density` is a brute-force **O(N²)** reference — the oracle. A grid/tree
-//! acceleration is the deferred follow-up, to be gated bit-for-bit against this,
-//! exactly as the GPU solvers are gated against their CPU references.
+//! `knn_density` / `knn_neighbourhood` are the production estimators: an exact
+//! **kd-tree** k-nearest search (O(N log N) build, ~O(log N + k) per query,
+//! rayon over targets). `reference_knn_density` / `reference_knn_neighbourhood`
+//! are the brute-force **O(N²)** oracles they are gated against **bit-for-bit**
+//! (`tests/knn_fast.rs`), exactly as the GPU solvers are gated against their CPU
+//! references. The brute pass was the measured ceiling of the whole movie
+//! pipeline at 100k–200k particles (unfurling-argent-arms S2: ~3 h of frame prep
+//! per 120k run against 27 min of physics, growing as N^2.6) — this is its fix.
+//!
+//! Why the tree reproduces the oracle to the bit: the k-th nearest-neighbour
+//! distance is an order statistic of squared distances both paths compute with
+//! the same `distance_squared` expression, and the tree prunes a subtree only
+//! when a valid lower bound on its distances is ≥ the current k-th candidate —
+//! so no point that could lower the k-th value is ever skipped, and the value is
+//! unique whatever order finds it. Ties are skipped (`<`, not `≤`) so the kept
+//! set stays a valid k-set; the *index set* is unique only when no tie straddles
+//! `d_k`, which is why the neighbourhood gate asserts set validity, not equality.
 //!
 //! The brightness mapping ([`density_boost`]) is deliberately **non-dimming**: it
 //! only ever *brightens* overdense regions (cores, tidal bridges) and leaves
@@ -29,7 +43,10 @@
 //! density field.
 
 use galaxy_core::DVec3;
+use rayon::prelude::*;
 
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 use std::f64::consts::PI;
 
 /// Density-aware brightness modulation for [`crate::prepare`]. Denser regions are
@@ -73,29 +90,6 @@ pub struct SizeByDensity {
 /// pattern (`reference_morton`/`reference_sort`/`reference_density`). Same
 /// semantics, same sentinels; never the production path.
 pub fn reference_knn_density(positions: &[DVec3], k: usize, softening: f64) -> Vec<f64> {
-    let _ = (positions, k, softening);
-    todo!("brute-force k-NN density reference")
-}
-
-/// Brute-force **O(N²)** reference for [`knn_neighbourhood`] (densities bit-for-bit
-/// [`reference_knn_density`], plus any valid k-nearest index set on exact ties).
-pub fn reference_knn_neighbourhood(
-    positions: &[DVec3],
-    k: usize,
-    softening: f64,
-) -> (Vec<f64>, Vec<Vec<usize>>) {
-    let _ = (positions, k, softening);
-    todo!("brute-force k-NN neighbourhood reference")
-}
-
-/// k-th nearest-neighbour local **number density** for every particle:
-/// `ρ_i = k / ((4/3)π d_{k,i}³)`, with `d_{k,i}` the distance from `i` to its k-th
-/// nearest neighbour (self excluded) floored at `softening` before cubing.
-///
-/// Brute-force O(N²) — the reference oracle. Degenerate inputs are defined, not
-/// panics: with `N ≤ k` (or `k == 0`) there is no k-th neighbour, so every density
-/// is `0.0` — a sentinel the boost maps to "no brightening".
-pub fn knn_density(positions: &[DVec3], k: usize, softening: f64) -> Vec<f64> {
     let n = positions.len();
     // A k-th neighbour needs k *other* particles; with N ≤ k (or k == 0) there is
     // none, so the density is the defined 0.0 sentinel (the boost reads it as "no
@@ -123,15 +117,9 @@ pub fn knn_density(positions: &[DVec3], k: usize, softening: f64) -> Vec<f64> {
         .collect()
 }
 
-/// k-NN **neighbourhood**: the densities of [`knn_density`] (bit-for-bit — gated)
-/// *plus* the k nearest-neighbour **indices** per particle (self excluded,
-/// unordered; any valid set on exact distance ties). The indices feed the
-/// velocity-dispersion coloring (M6e), which needs the neighbour *members*, not
-/// just the k-th distance.
-///
-/// Degenerate inputs mirror [`knn_density`]: with `N ≤ k` (or `k == 0`) every
-/// density is the `0.0` sentinel and every neighbour list is empty.
-pub fn knn_neighbourhood(
+/// Brute-force **O(N²)** reference for [`knn_neighbourhood`] (densities bit-for-bit
+/// [`reference_knn_density`], plus any valid k-nearest index set on exact ties).
+pub fn reference_knn_neighbourhood(
     positions: &[DVec3],
     k: usize,
     softening: f64,
@@ -146,14 +134,14 @@ pub fn knn_neighbourhood(
     for i in 0..n {
         let pi = positions[i];
         // Squared distance + index, self excluded — the same candidates as
-        // knn_density, just carrying identity alongside.
+        // reference_knn_density, just carrying identity alongside.
         let mut d2: Vec<(f64, usize)> = (0..n)
             .filter(|&j| j != i)
             .map(|j| (pi.distance_squared(positions[j]), j))
             .collect();
         // Partial select on the k-th order statistic: the left partition plus the
         // pivot are exactly the k nearest (unordered; any valid set on ties). The
-        // pivot's distance is the same d_k value knn_density computes, and the
+        // pivot's distance is the same d_k value the density computes, and the
         // density arithmetic below is kept operation-for-operation identical so
         // the two estimators agree bit-for-bit (gated).
         let (left, kth, _) = d2.select_nth_unstable_by(k - 1, |a, b| a.0.total_cmp(&b.0));
@@ -164,6 +152,256 @@ pub fn knn_neighbourhood(
         neighbours.push(nbrs);
     }
     (density, neighbours)
+}
+
+/// k-th nearest-neighbour local **number density** for every particle:
+/// `ρ_i = k / ((4/3)π d_{k,i}³)`, with `d_{k,i}` the distance from `i` to its k-th
+/// nearest neighbour (self excluded) floored at `softening` before cubing.
+///
+/// Exact kd-tree search, rayon over targets — **bit-for-bit** the brute
+/// [`reference_knn_density`] (gated; see the module doc for why the equality is
+/// exact and not a tolerance). Degenerate inputs are defined, not panics: with
+/// `N ≤ k` (or `k == 0`) there is no k-th neighbour, so every density is `0.0` —
+/// a sentinel the boost maps to "no brightening".
+pub fn knn_density(positions: &[DVec3], k: usize, softening: f64) -> Vec<f64> {
+    let n = positions.len();
+    if k == 0 || n <= k {
+        return vec![0.0; n];
+    }
+    let coeff = k as f64 * 3.0 / (4.0 * PI);
+    let tree = KdTree::build(positions);
+    (0..n)
+        .into_par_iter()
+        .map_init(KnnScratch::new, |scratch, i| {
+            let d2_k = tree.knn(positions, i, k, scratch);
+            let d_k = d2_k.sqrt().max(softening); // floor before cubing
+            coeff / (d_k * d_k * d_k)
+        })
+        .collect()
+}
+
+/// k-NN **neighbourhood**: the densities of [`knn_density`] (bit-for-bit — gated)
+/// *plus* the k nearest-neighbour **indices** per particle (self excluded,
+/// unordered; any valid set on exact distance ties). The indices feed the
+/// velocity-dispersion coloring (M6e), which needs the neighbour *members*, not
+/// just the k-th distance.
+///
+/// Same kd-tree search as [`knn_density`]; the density arithmetic is kept
+/// operation-for-operation identical so the two agree bit-for-bit. Degenerate
+/// inputs mirror [`knn_density`]: with `N ≤ k` (or `k == 0`) every density is the
+/// `0.0` sentinel and every neighbour list is empty.
+pub fn knn_neighbourhood(
+    positions: &[DVec3],
+    k: usize,
+    softening: f64,
+) -> (Vec<f64>, Vec<Vec<usize>>) {
+    let n = positions.len();
+    if k == 0 || n <= k {
+        return (vec![0.0; n], vec![Vec::new(); n]);
+    }
+    let coeff = k as f64 * 3.0 / (4.0 * PI);
+    let tree = KdTree::build(positions);
+    (0..n)
+        .into_par_iter()
+        .map_init(KnnScratch::new, |scratch, i| {
+            let d2_k = tree.knn(positions, i, k, scratch);
+            let d_k = d2_k.sqrt().max(softening); // floor before cubing
+                                                  // The heap holds exactly the k kept candidates (self excluded).
+            let nbrs: Vec<usize> = scratch.heap.iter().map(|c| c.j as usize).collect();
+            (coeff / (d_k * d_k * d_k), nbrs)
+        })
+        .unzip()
+}
+
+// --------------------------------------------------------------------------
+// kd-tree k-nearest search (the fast path behind knn_density / knn_neighbourhood)
+// --------------------------------------------------------------------------
+
+/// Leaf bucket size: below this a node is scanned linearly. Small enough that a
+/// query touches few non-neighbours, large enough that the tree is shallow.
+const KD_LEAF: usize = 12;
+
+/// A candidate neighbour in the bounded max-heap: ordered by squared distance
+/// (`total_cmp` — distances are finite non-negative, so this is a total order).
+#[derive(Clone, Copy)]
+struct Cand {
+    d2: f64,
+    j: u32,
+}
+
+impl PartialEq for Cand {
+    fn eq(&self, o: &Self) -> bool {
+        self.d2.total_cmp(&o.d2) == Ordering::Equal
+    }
+}
+impl Eq for Cand {}
+impl PartialOrd for Cand {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for Cand {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.d2.total_cmp(&o.d2)
+    }
+}
+
+/// Per-thread query scratch (rayon `map_init` hands one to each worker): the
+/// bounded max-heap of the k best candidates and the explicit DFS stack.
+struct KnnScratch {
+    heap: BinaryHeap<Cand>,
+    stack: Vec<(u32, f64)>,
+}
+
+impl KnnScratch {
+    fn new() -> Self {
+        KnnScratch {
+            heap: BinaryHeap::new(),
+            stack: Vec::new(),
+        }
+    }
+}
+
+/// One kd-tree node. Internal nodes split the range `[start, end)` of `idx` on
+/// axis `dim` at coordinate `split` (left: `≤ split`, right: `≥ split` — the
+/// median element itself starts the right half); leaves have `dim == LEAF`.
+struct KdNode {
+    start: u32,
+    end: u32,
+    dim: u8,
+    split: f64,
+    left: u32,
+    right: u32,
+}
+
+const LEAF: u8 = 3;
+
+/// Static kd-tree over a particle cloud. `idx` is a permutation of `0..n` and
+/// every node owns a contiguous slice of it. The build is deterministic (the
+/// median selection breaks coordinate ties by particle index), so the traversal
+/// order — and therefore the neighbour *set* chosen on ties — is a pure function
+/// of the input.
+struct KdTree {
+    idx: Vec<u32>,
+    nodes: Vec<KdNode>,
+}
+
+impl KdTree {
+    fn build(pos: &[DVec3]) -> Self {
+        let n = pos.len();
+        let mut tree = KdTree {
+            idx: (0..n as u32).collect(),
+            nodes: Vec::with_capacity(2 * (n / KD_LEAF + 1)),
+        };
+        if n > 0 {
+            tree.build_node(pos, 0, n);
+        }
+        tree
+    }
+
+    /// Recursively build the node for `idx[start..end]`; returns its slot.
+    fn build_node(&mut self, pos: &[DVec3], start: usize, end: usize) -> u32 {
+        let id = self.nodes.len() as u32;
+        self.nodes.push(KdNode {
+            start: start as u32,
+            end: end as u32,
+            dim: LEAF,
+            split: 0.0,
+            left: u32::MAX,
+            right: u32::MAX,
+        });
+        let len = end - start;
+        if len <= KD_LEAF {
+            return id;
+        }
+        // Split the axis of largest extent at the median (index tie-break ⇒
+        // deterministic partition). A zero-extent range is fully coincident: leave
+        // it a leaf — no plane separates anything, and a linear scan is exact.
+        let range = &self.idx[start..end];
+        let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
+        for &j in range {
+            lo = lo.min(pos[j as usize]);
+            hi = hi.max(pos[j as usize]);
+        }
+        let ext = hi - lo;
+        let dim = if ext.x >= ext.y && ext.x >= ext.z {
+            0
+        } else if ext.y >= ext.z {
+            1
+        } else {
+            2
+        };
+        if ext[dim] <= 0.0 {
+            return id;
+        }
+        let mid = start + len / 2;
+        self.idx[start..end].select_nth_unstable_by(mid - start, |&a, &b| {
+            pos[a as usize][dim]
+                .total_cmp(&pos[b as usize][dim])
+                .then(a.cmp(&b))
+        });
+        let split = pos[self.idx[mid] as usize][dim];
+        let left = self.build_node(pos, start, mid);
+        let right = self.build_node(pos, mid, end);
+        let node = &mut self.nodes[id as usize];
+        node.dim = dim as u8;
+        node.split = split;
+        node.left = left;
+        node.right = right;
+        id
+    }
+
+    /// Exact k-nearest search for particle `i` (self excluded), `k ≤ n − 1`.
+    /// Returns the k-th smallest squared distance; `scratch.heap` holds exactly
+    /// the k kept candidates on return (a valid k-nearest set).
+    ///
+    /// Prune rule: a subtree on the far side of a split plane is skipped iff the
+    /// heap is full and `(q[dim] − split)²` — a valid lower bound on every
+    /// distance in it — is `≥` the current k-th candidate. Skipped points thus
+    /// never lie strictly inside the current k-th radius, so the final k-th value
+    /// equals the brute order statistic exactly (module doc).
+    fn knn(&self, pos: &[DVec3], i: usize, k: usize, scratch: &mut KnnScratch) -> f64 {
+        let q = pos[i];
+        let heap = &mut scratch.heap;
+        let stack = &mut scratch.stack;
+        heap.clear();
+        stack.clear();
+        stack.push((0, 0.0));
+        while let Some((node_id, bound)) = stack.pop() {
+            if heap.len() == k && bound >= heap.peek().map_or(f64::INFINITY, |c| c.d2) {
+                continue;
+            }
+            let node = &self.nodes[node_id as usize];
+            if node.dim == LEAF {
+                for &j in &self.idx[node.start as usize..node.end as usize] {
+                    let j = j as usize;
+                    if j == i {
+                        continue;
+                    }
+                    let d2 = q.distance_squared(pos[j]);
+                    if heap.len() < k {
+                        heap.push(Cand { d2, j: j as u32 });
+                    } else if d2 < heap.peek().map_or(f64::INFINITY, |c| c.d2) {
+                        heap.pop();
+                        heap.push(Cand { d2, j: j as u32 });
+                    }
+                }
+                continue;
+            }
+            let dim = node.dim as usize;
+            let diff = q[dim] - node.split;
+            let (near, far) = if diff < 0.0 {
+                (node.left, node.right)
+            } else {
+                (node.right, node.left)
+            };
+            // Far child last-in-first-out AFTER near: push far first so near pops
+            // first and tightens the k-th radius before the far bound is tested.
+            stack.push((far, diff * diff));
+            stack.push((near, bound));
+        }
+        heap.peek().map_or(0.0, |c| c.d2)
+    }
 }
 
 /// Local velocity dispersion `σ_v` per particle over its neighbourhood set

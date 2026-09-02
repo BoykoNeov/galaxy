@@ -10,9 +10,13 @@
 //!     two-body gate moved onto a rigid centre;
 //!   - a uniform field changes total momentum by exactly M·g·dt per KDK step (an
 //!     external field is SUPPOSED to break momentum conservation, by that amount);
-//!   - every non-force trait method forwards to the inner solver (CFL bound,
-//!     per-particle bound, coupled pairs, SF fields), and the active-subset path
-//!     matches the full path on the active rows.
+//!   - every non-force trait method forwards to the inner solver (coupled pairs,
+//!     SF fields), and the active-subset path matches the full path on the active
+//!     rows;
+//!   - the two timestep bounds are the MINIMUM of the inner solver's and the
+//!     field's own leapfrog stability limit — a rigid field is a restoring force
+//!     like any other, so it must be able to constrain the step (including in
+//!     test-particle mode, where there is no inner solver to constrain it).
 
 use galaxy_core::{
     diagnostics, DVec3, ExternalPotential, ForceSolver, Integrator, LeapfrogKdk, SfFields, State,
@@ -31,6 +35,11 @@ impl ExternalPotential for Uniform {
     fn potential(&self, pos: DVec3) -> f64 {
         -self.0.dot(pos)
     }
+    /// ∂²Φ/∂x∂x ≡ 0: no restoring force in any direction, and a constant
+    /// acceleration is integrated EXACTLY by leapfrog at any dt.
+    fn max_stable_dt(&self, _pos: DVec3) -> f64 {
+        f64::INFINITY
+    }
 }
 
 /// Point mass GM at the origin (unsoftened).
@@ -42,6 +51,33 @@ impl ExternalPotential for PointMass {
     }
     fn potential(&self, pos: DVec3) -> f64 {
         -self.0 / pos.length()
+    }
+    /// Eigenvalues of ∂²Φ/∂x∂x for Φ = −GM/r are (−2GM/r³, GM/r³, GM/r³): the
+    /// radial one stretches (no bound), the two tangential ones are the circular
+    /// frequency Ω² = GM/r³. So dt ≤ 2/Ω = 2 r^{3/2}/√(GM); the singular centre
+    /// admits no stable step at all.
+    fn max_stable_dt(&self, pos: DVec3) -> f64 {
+        let r = pos.length();
+        if r == 0.0 {
+            return 0.0;
+        }
+        2.0 * r * r.sqrt() / self.0.sqrt()
+    }
+}
+
+/// Isotropic harmonic field: a = −ω²x, Φ = ½ω²|x|². Every tidal eigenvalue is ω²,
+/// so its bound is 2/ω EVERYWHERE — a field whose limit is finite, uniform in
+/// space, and known by hand, which is what the composition gates need.
+struct Harmonic(f64);
+impl ExternalPotential for Harmonic {
+    fn acceleration(&self, pos: DVec3) -> DVec3 {
+        -pos * (self.0 * self.0)
+    }
+    fn potential(&self, pos: DVec3) -> f64 {
+        0.5 * self.0 * self.0 * pos.length_squared()
+    }
+    fn max_stable_dt(&self, _pos: DVec3) -> f64 {
+        2.0 / self.0
     }
 }
 
@@ -263,4 +299,114 @@ fn empty_state_is_a_no_op() {
     ext.accelerations(&s, &mut acc);
     assert!(acc.is_empty());
     assert_eq!(ext.potential_energy(&s), 0.0);
+}
+
+// --------------------------------------------------------------------------
+// The timestep bound (the trap this closes): a rigid field is a restoring force
+// like any other, so it MUST be able to constrain the step. Before this, both
+// `ForceSolver` dt methods forwarded blindly to the inner solver and returned
+// `+∞` in test-particle mode — a field could pull arbitrarily hard with nothing
+// in the run loop noticing.
+// --------------------------------------------------------------------------
+
+#[test]
+fn timestep_bounds_take_the_min_of_the_inner_solver_and_the_field() {
+    let s = three_bodies();
+    // Field TIGHTER than the inner solver: 2/ω = 0.05 ⇒ ω = 40.
+    let tight = ExternalField::new(Mock, Harmonic(40.0));
+    assert_eq!(tight.max_stable_dt(&s), 0.05);
+    assert_eq!(tight.max_stable_dt_per_particle(&s), vec![0.05, 0.05, 0.05]);
+
+    // Field LOOSER than the inner solver: 2/ω = 1.0 ⇒ ω = 2. The inner solver's
+    // own limits must come through untouched (the min is not a blanket clamp).
+    let loose = ExternalField::new(Mock, Harmonic(2.0));
+    assert_eq!(loose.max_stable_dt(&s), 0.123);
+    assert_eq!(loose.max_stable_dt_per_particle(&s), vec![0.1, 0.2, 0.3]);
+
+    // Mixed: only the rows the field binds are pulled down (0.1 → 0.08, others keep
+    // the inner value). 2/ω = 0.08 ⇒ ω = 25.
+    let mixed = ExternalField::new(Mock, Harmonic(25.0));
+    assert_eq!(mixed.max_stable_dt_per_particle(&s), vec![0.08, 0.08, 0.2]);
+    assert_eq!(mixed.max_stable_dt(&s), 0.08);
+}
+
+#[test]
+fn test_particle_mode_is_bounded_by_the_field_alone() {
+    let s = three_bodies();
+    // No inner solver ⇒ the field is the ONLY thing that can constrain dt.
+    let tp: ExternalField<Mock, Harmonic> = ExternalField::test_particles(Harmonic(8.0));
+    assert_eq!(tp.max_stable_dt(&s), 0.25);
+    assert_eq!(tp.max_stable_dt_per_particle(&s), vec![0.25; 3]);
+
+    // A spatially varying field: the scalar bound is the MIN over the rows, and the
+    // per-particle vector is row-wise. Hand form for a point mass: 2 r^{3/2}/√(GM).
+    let gm = 3.0;
+    let tp: ExternalField<Mock, PointMass> = ExternalField::test_particles(PointMass(gm));
+    let want: Vec<f64> = s
+        .pos
+        .iter()
+        .map(|p| {
+            let r = p.length();
+            2.0 * r * r.sqrt() / gm.sqrt()
+        })
+        .collect();
+    assert_eq!(tp.max_stable_dt_per_particle(&s), want);
+    assert_eq!(
+        tp.max_stable_dt(&s),
+        want.iter().cloned().fold(f64::INFINITY, f64::min)
+    );
+
+    // A field with no positive tidal eigenvalue still reports `+∞` — a uniform
+    // field really is exactly integrable, and claiming a bound would be a lie.
+    let tp: ExternalField<Mock, Uniform> = ExternalField::test_particles(Uniform(DVec3::Z));
+    assert_eq!(tp.max_stable_dt(&s), f64::INFINITY);
+    assert_eq!(tp.max_stable_dt_per_particle(&s), vec![f64::INFINITY; 3]);
+}
+
+/// Peak displacement of a test particle released at rest at `x0` after `steps` KDK
+/// steps of size `dt` in the field, in units of `x0`.
+fn peak_excursion<P: ExternalPotential>(field: P, x0: f64, dt: f64, steps: usize) -> f64 {
+    let mut s = State::from_phase_space(
+        vec![DVec3::new(x0, 0.0, 0.0)],
+        vec![DVec3::ZERO],
+        vec![1.0e-30],
+    );
+    let mut solver: ExternalField<DirectSum, P> = ExternalField::test_particles(field);
+    let mut integ = LeapfrogKdk::new();
+    let bg = StaticBackground;
+    let mut peak = 0.0_f64;
+    for _ in 0..steps {
+        integ.step(&mut s, &mut solver, &bg, dt);
+        peak = peak.max(s.pos[0].length() / x0);
+    }
+    peak
+}
+
+#[test]
+fn the_reported_bound_is_the_actual_leapfrog_stability_threshold() {
+    // The bound is a claim about the integrator, so integrate and check it. On a
+    // harmonic oscillator KDK is stable for exactly ω·dt ≤ 2, i.e. dt ≤ 2/ω — the
+    // number `max_stable_dt` returns. Probe either side, never AT it (ω·dt = 2 is
+    // marginally stable and would flake).
+    let omega = 3.0;
+    let field = Harmonic(omega);
+    let limit = field.max_stable_dt(DVec3::ZERO);
+    assert!((limit - 2.0 / omega).abs() < 1e-15);
+
+    // Just inside: bounded oscillation. The amplitude at ω·dt → 2 is inflated by the
+    // modified invariant (a factor 1/√(1 − ω²dt²/4) ≈ 2.3 here), but it is BOUNDED —
+    // that is the whole content of "stable".
+    let inside = peak_excursion(Harmonic(omega), 1.0, 0.9 * limit, 4000);
+    assert!(
+        inside < 3.0,
+        "0.9× the bound must stay bounded, peak = {inside}×x0"
+    );
+
+    // Just outside: the KDK map turns hyperbolic and the amplitude grows
+    // geometrically — no saturation, because the field is harmonic everywhere.
+    let outside = peak_excursion(Harmonic(omega), 1.0, 1.5 * limit, 200);
+    assert!(
+        outside > 1e12,
+        "1.5× the bound must blow up, peak = {outside}×x0"
+    );
 }

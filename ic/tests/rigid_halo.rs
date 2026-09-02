@@ -226,3 +226,187 @@ fn test_particle_disk_in_a_rigid_halo_conserves_every_particle_s_energy_and_l() 
     // Outer-disk radii: the COM slosh (~0.8% at N = 4000) plus the O((z/R)²) wobble.
     assert!(max_dr < 0.05, "outer-disk radii wandered: {max_dr}");
 }
+
+// --------------------------------------------------------------------------
+// The timestep bound. A rigid halo pulls like any other force, so it has to be
+// able to constrain the step — before this it contributed none at all, which in
+// test-particle mode (no inner solver) left dt unconstrained by anything.
+//
+// The claim `max_stable_dt` makes is the LEAPFROG stability limit `2/ω_max`,
+// with `ω_max²` the largest positive eigenvalue of the tidal tensor ∂²Φ/∂x∂x.
+// For a spherical model the eigenvectors are radial and tangential, so the two
+// eigenvalues are `−da_r/dr` and `−a_r/r` — the form these gates difference
+// numerically out of `acceleration`, independently of the closed form.
+// --------------------------------------------------------------------------
+
+/// Largest positive tidal eigenvalue at radius `r`, by central difference of the
+/// field's OWN acceleration (never its `max_stable_dt`). Radial: −da_r/dr.
+/// Tangential (doubly degenerate): −a_r/r.
+fn fd_omega2_max<H: SphericalHalo + Copy>(halo: H, r: f64) -> f64 {
+    let f = RigidHalo(halo);
+    let a_r = |x: f64| f.acceleration(DVec3::new(x, 0.0, 0.0)).x;
+    let d = 1e-6 * r;
+    let lambda_r = -(a_r(r + d) - a_r(r - d)) / (2.0 * d);
+    let lambda_t = -a_r(r) / r;
+    lambda_r.max(lambda_t).max(0.0)
+}
+
+fn assert_bound_matches_fd<H: SphericalHalo + Copy>(name: &str, halo: H, radii: &[f64]) {
+    for &r in radii {
+        let want = 2.0 / fd_omega2_max(halo, r).sqrt();
+        let got = RigidHalo(halo).max_stable_dt(DVec3::new(r, 0.0, 0.0));
+        assert!(
+            (got - want).abs() < 2e-5 * want,
+            "{name} at r={r}: bound {got} vs finite-difference {want}"
+        );
+        // Spherical symmetry: the bound depends on |x| only.
+        let off = RigidHalo(halo).max_stable_dt(DVec3::new(0.0, -r, 0.0));
+        assert!(
+            (off - got).abs() <= 1e-14 * got,
+            "{name}: not isotropic at r={r}"
+        );
+    }
+}
+
+#[test]
+fn every_halo_model_bound_matches_its_finite_difference_tidal_tensor() {
+    let radii = [0.05, 0.2, 0.7, 1.0, 2.5, 6.0];
+    assert_bound_matches_fd("plummer", Plummer::new(G, 2.0, 0.8), &radii);
+    assert_bound_matches_fd("hernquist", Hernquist::new(G, 1.5, 1.1), &radii);
+    assert_bound_matches_fd("nfw", Nfw::new(G, 3.0, 10.0, 8.0), &radii);
+    let t = TruncatedNfw::new(Nfw::new(G, 3.0, 10.0, 8.0), 1.0);
+    assert_bound_matches_fd("truncated nfw", t, &radii);
+}
+
+#[test]
+fn plummer_core_bound_is_the_hand_derived_harmonic_limit() {
+    // A Plummer core is a uniform-density harmonic oscillator: ρ(0) = 3M/(4πa³),
+    // so both tidal eigenvalues at the centre are 4πGρ(0)/3 = GM/a³ and the limit
+    // is 2/ω = 2 a^{3/2}/√(GM). Finite there — a cored model has no singularity,
+    // which is exactly why it is the one model that can be integrated through its
+    // own centre.
+    let (m, a) = (2.0, 0.8);
+    let h = RigidHalo(Plummer::new(G, m, a));
+    let want = 2.0 * a * a.sqrt() / (G * m).sqrt();
+    let got = h.max_stable_dt(DVec3::ZERO);
+    assert!(
+        (got - want).abs() < 1e-14 * want,
+        "central bound {got} vs hand form {want}"
+    );
+    // …and the r → 0 limit agrees with the value AT the origin (no discontinuity
+    // where the `r == 0` guard takes over).
+    let near = h.max_stable_dt(DVec3::new(1e-7 * a, 0.0, 0.0));
+    assert!(
+        (near - want).abs() < 1e-12 * want,
+        "r→0 limit {near} vs {want}"
+    );
+}
+
+#[test]
+fn far_field_bound_is_two_over_the_circular_orbital_frequency() {
+    // Far outside a finite-mass model the radial eigenvalue has gone negative
+    // (tidal stretching, no bound) and the tangential one is Ω² = G M/r³. So the
+    // limit is 2/Ω — cross-checked against the disk IC's OWN orbital frequency,
+    // which is built from the same enclosed mass but by a different code path.
+    fn check<H: SphericalHalo + Copy>(name: &str, halo: H) {
+        // A disk of negligible mass, so `orbital_frequency` is the halo's alone.
+        let d = ExponentialDisk::new(1e-12, 0.5, 0.005, 2.0, halo);
+        for r in [8.0, 20.0, 50.0] {
+            let want = 2.0 / d.orbital_frequency(r);
+            let got = RigidHalo(halo).max_stable_dt(DVec3::new(r, 0.0, 0.0));
+            assert!(
+                (got - want).abs() < 1e-6 * want,
+                "{name} at r={r}: bound {got} vs 2/Ω {want}"
+            );
+        }
+    }
+    check("plummer", Plummer::new(G, 1.0, 0.5));
+    check("hernquist", Hernquist::new(G, 1.0, 0.5));
+}
+
+#[test]
+fn a_cuspy_halo_admits_no_stable_step_at_its_centre() {
+    // ρ ~ 1/r at the centre ⇒ both tidal eigenvalues diverge ⇒ NO dt is stable.
+    // The honest answer is 0, not `+∞` and not some arbitrary floor: the run loop
+    // has to be able to see that a particle has fallen into the singularity.
+    for (name, got) in [
+        (
+            "hernquist",
+            RigidHalo(Hernquist::new(G, 1.0, 1.0)).max_stable_dt(DVec3::ZERO),
+        ),
+        (
+            "nfw",
+            RigidHalo(Nfw::new(G, 1.0, 10.0, 5.0)).max_stable_dt(DVec3::ZERO),
+        ),
+        (
+            "truncated nfw",
+            RigidHalo(TruncatedNfw::new(Nfw::new(G, 1.0, 10.0, 5.0), 1.0))
+                .max_stable_dt(DVec3::ZERO),
+        ),
+    ] {
+        assert_eq!(got, 0.0, "{name}: cusp centre must admit no stable step");
+    }
+    // …approached continuously from outside, so a particle spiralling in sees the
+    // bound shrink rather than fall off a cliff.
+    let h = RigidHalo(Hernquist::new(G, 1.0, 1.0));
+    let mut prev = f64::INFINITY;
+    for k in 1..8 {
+        let r = 10f64.powi(-k);
+        let b = h.max_stable_dt(DVec3::new(r, 0.0, 0.0));
+        assert!(b < prev, "bound must shrink monotonically inward at r={r}");
+        prev = b;
+    }
+    assert!(
+        prev < 1e-3,
+        "deep in the cusp the bound must be tiny, got {prev}"
+    );
+}
+
+#[test]
+fn the_reported_bound_is_the_actual_leapfrog_stability_threshold() {
+    // The bound is a claim about the integrator, so integrate and check it. Released
+    // at rest well inside a Plummer core, a test particle is a harmonic oscillator of
+    // frequency ω = √(GM/a³) through the centre, where KDK is stable for exactly
+    // ω·dt ≤ 2. Probe either side of the returned limit, never at it (ω·dt = 2 is
+    // marginally stable and would flake).
+    let (m, a) = (2.0, 0.8);
+    let halo = Plummer::new(G, m, a);
+    let rigid = RigidHalo(halo);
+    let x0 = 0.02 * a; // ≪ a: deep in the harmonic core
+    let limit = rigid.max_stable_dt(DVec3::new(x0, 0.0, 0.0));
+
+    let run = |dt: f64, steps: usize| {
+        let mut s = State::from_phase_space(
+            vec![DVec3::new(x0, 0.0, 0.0)],
+            vec![DVec3::ZERO],
+            vec![1e-30],
+        );
+        let mut solver: ExternalField<BarnesHut, RigidHalo<Plummer>> =
+            ExternalField::test_particles(rigid);
+        let mut integ = LeapfrogKdk::new();
+        let bg = StaticBackground;
+        let mut peak = 0.0_f64;
+        for _ in 0..steps {
+            integ.step(&mut s, &mut solver, &bg, dt);
+            peak = peak.max(s.pos[0].length() / x0);
+        }
+        peak
+    };
+
+    // Inside: the oscillation stays bounded (inflated near the threshold by the
+    // modified invariant, but bounded — which is all "stable" means).
+    let inside = run(0.9 * limit, 4000);
+    assert!(
+        inside < 3.0,
+        "0.9× the bound must stay bounded, peak = {inside}×x0"
+    );
+
+    // Outside: the step is unstable, the particle gains energy every step and leaves
+    // the core entirely — a bound orbit turned into an escape.
+    let outside = run(1.5 * limit, 400);
+    assert!(
+        outside * x0 > 10.0 * a,
+        "1.5× the bound must blow the particle out of the halo, peak radius = {}",
+        outside * x0
+    );
+}

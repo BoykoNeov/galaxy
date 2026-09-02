@@ -31,4 +31,8 @@ impl<H: SphericalHalo> ExternalPotential for RigidHalo<H> {
     fn potential(&self, pos: DVec3) -> f64 {
         self.0.potential(pos.length())
     }
+
+    fn max_stable_dt(&self, _pos: DVec3) -> f64 {
+        todo!("tidal-tensor leapfrog bound for a spherical rigid halo")
+    }
 }

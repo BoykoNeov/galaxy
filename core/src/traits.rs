@@ -171,6 +171,28 @@ pub trait ExternalPotential {
     fn acceleration(&self, pos: DVec3) -> DVec3;
     /// Potential `Φ_ext` at `pos` (zero at infinity for a finite-mass model).
     fn potential(&self, pos: DVec3) -> f64;
+
+    /// The largest timestep at which leapfrog is LINEARLY STABLE for a particle at
+    /// `pos` in this field: `2/ω_max`, where `ω_max²` is the largest POSITIVE
+    /// eigenvalue of the tidal tensor `∂²Φ_ext/∂x∂x`. Locally the field is a set of
+    /// three decoupled 1-D oscillators (one per eigenvector) with `ω² = λ`; KDK on a
+    /// harmonic oscillator is stable for exactly `dt ≤ 2/ω` and blows up
+    /// exponentially above it. Eigenvalues `λ ≤ 0` are tidally STRETCHING, not
+    /// oscillatory, and impose no bound — so a field with no positive eigenvalue
+    /// anywhere (a uniform field, which is exactly integrable) returns `+∞`.
+    ///
+    /// Like [`ForceSolver::max_stable_dt`], this is the *physics* limit at Courant
+    /// number 1 and nothing more. It bounds the step; it does NOT make it accurate.
+    /// A Courant number of ~0.25 still leaves ~1/12 of an orbit per step, which is
+    /// stable but visibly precesses — accuracy is the caller's Courant number to
+    /// choose, exactly as for the hydro CFL.
+    ///
+    /// Returns `0.0` where the field is singular (the centre of a cuspy halo, a bare
+    /// point mass): no step is stable there, and the driver must say so loudly rather
+    /// than grind. **Required, not defaulted** — a silent `+∞` from a new field would
+    /// leave the step unconstrained with nothing to notice it, which is exactly the
+    /// trap this method exists to close.
+    fn max_stable_dt(&self, pos: DVec3) -> f64;
 }
 
 /// Cosmological background. `StaticBackground` => a≡1, H≡0 (Newtonian).

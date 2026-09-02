@@ -34,6 +34,7 @@ Each was done TDD: red tests committed separately, then the implementation.
 | warm disk in a cusp | `ic/tests/warm_disk_in_cuspy_halo{,_stability}.rs`, fix in `ic/src/disk.rs` | κ definitional, κ/Ω → √3, Q recovery, B&T drift oracle, realization, stability | stability: dE 6e-5, dLz 1e-3, r_half 12%, rms-z ≈ 1 |
 | rigid external potential | `core::ExternalPotential`, `solvers::ExternalField`, `ic::RigidHalo` (+ `SphericalHalo::potential`) | composition exact, Kepler, Δp = M g dt, forwarding, active ≡ full; −dΦ/dr ≡ G M/r² all models; disk with 0 halo particles holds | r_half 1.3%, r90 2.6%, L_z 1.3e-4, test particles E 2e-8 / L 2e-14 |
 | Balsara switch | `solvers/src/sph/balsara.rs`, `HydroParams.balsara`, GPU asserts | curl = 2Ω, f→1 / f→0, < 3% viscous force+heating in curved shear, momentum roundoff, GPU rejects | frozen-bits isothermal regression unchanged |
+| rigid-field timestep bound (follow-up) | `ExternalPotential::max_stable_dt`, `ExternalField` dt composition, `sim::diagnose_dt_bound{,s}` | bound = finite-difference tidal tensor on every halo model; Plummer core = hand form; far field = 2/Ω vs the disk IC's own Ω; cusp centre = 0; 0.9× bounded / 1.5× blows up | closes the review trap below |
 
 Structure: `gate.sh` (Linux twin of `gate.ps1`, `--no-gpu` for adapter-less
 boxes), `docs/plans/README.md` (plan index), `docs/HURDLES.md` (this ledger),
@@ -60,6 +61,39 @@ navigation block at the top of `DESIGN.md`, `CLAUDE.md` docs map.
   E and L invariants are the honest test-particle gate.
 - **Linear velocity fields carry no net viscous force on a symmetric stencil**
   (∇²v = 0). Force-level viscosity gates need curvature; the heating does not.
+
+### Follow-up landed: the rigid field can now constrain `dt`
+
+Review of the row above found that a rigid halo contributed **no timestep bound
+at all**: `ExternalField` forwarded both `ForceSolver` dt methods straight to the
+inner solver, and in test-particle mode (no inner solver) returned `+∞`. No live
+caller, so it was a trap for N1 rather than a bug.
+
+Narrower than the review's phrasing, and worth knowing which knob already covers
+you: `ExternalField::gravity_active_cached` DOES add the field's acceleration, so
+under the individual driver with `subcycle_gravity = true` the field was already
+folded into the per-particle `dt` through the `η√(ε/|a|)` criterion. The gap was
+the adaptive driver, and the individual driver without gravity subcycling.
+
+What a rigid field genuinely imposes is the **leapfrog stability limit** `2/ω_max`,
+with `ω_max²` the largest positive eigenvalue of the tidal tensor `∂²Φ/∂x∂x`
+(locally three decoupled oscillators; KDK is stable for exactly `ω·dt ≤ 2`). For a
+spherical model the eigenvalues are closed forms of the same `M(<r)`, `ρ(r)` the
+force uses: `λ_t = G M/r³` (tangential, = Ω²) and `λ_r = 4πGρ − 2G M/r³` (radial,
+negative outside a core ⇒ no bound). At `r = 0` both go to `4πGρ(0)/3`.
+
+Two things to carry forward into N1:
+
+- **This bounds the step; it does not make it accurate.** At `courant ≈ 0.25` the
+  bound still leaves ≈ 1/12 of an orbit per step — stable, but visibly precessing.
+  Accuracy stays the caller's Courant number, exactly as for the hydro CFL.
+- **A cuspy rigid halo has a bound of ZERO at its centre**, because `ρ → ∞` there.
+  That is honest, not a failure of the formula — but it means "no usable bound"
+  now has two opposite causes, and the drivers used to blame both on "no gas".
+  They are now separate messages (`no timestep bound` vs `timestep bound
+  collapsed`), gated in `sim/tests/timestep_bound_diagnostics.rs`. A rigid Plummer
+  is finite at its centre and is the safe default for N1; a rigid Hernquist/NFW
+  needs particles kept out of the cusp or the centre softened.
 
 ## Next steps (with gates)
 

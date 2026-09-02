@@ -2108,7 +2108,13 @@ late-time positions — N-body is chaotic).
     four models). A cold disk with zero halo particles holds one orbit at r_half 1.3%
     (live band 20%); L_z at the tree's own O(θ²) leak. The S0 outer-disk heating
     experiment (halo shot noise vs disk self-heating) is now runnable once the xtask
-    knob lands (plan N1).
+    knob lands (plan N1). **Follow-up:** the field also has to be able to constrain
+    `dt` — `ExternalPotential::max_stable_dt(pos)` (required, no default) returns the
+    leapfrog limit `2/ω_max` from the tidal tensor `∂²Φ/∂x∂x`, and `ExternalField`
+    takes the tighter of that and the inner solver's. Test-particle mode used to
+    report `+∞`, i.e. no constraint at all. A cuspy rigid halo's bound is 0 at its
+    centre, so "no usable bound" now has two opposite causes and the variable-dt
+    drivers report them separately (`sim::diagnose_dt_bound`).
   - **H4 — Balsara shear switch** (`HydroParams.balsara`, default off, bit-identical):
     < 3% of the viscous force/heating survives in curved shear, compressions keep
     theirs, momentum at roundoff, GPU SPH entry points reject it loud.

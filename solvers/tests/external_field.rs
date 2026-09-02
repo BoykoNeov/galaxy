@@ -323,11 +323,28 @@ fn timestep_bounds_take_the_min_of_the_inner_solver_and_the_field() {
     assert_eq!(loose.max_stable_dt(&s), 0.123);
     assert_eq!(loose.max_stable_dt_per_particle(&s), vec![0.1, 0.2, 0.3]);
 
-    // Mixed: only the rows the field binds are pulled down (0.1 → 0.08, others keep
-    // the inner value). 2/ω = 0.08 ⇒ ω = 25.
-    let mixed = ExternalField::new(Mock, Harmonic(25.0));
-    assert_eq!(mixed.max_stable_dt_per_particle(&s), vec![0.08, 0.08, 0.2]);
-    assert_eq!(mixed.max_stable_dt(&s), 0.08);
+    // Mixed, which needs a field whose bound VARIES across the rows (a harmonic
+    // field's is the same everywhere, so it can only bind all rows or none): a point
+    // mass binds only the innermost particle here, the other two keep the inner
+    // solver's own limit. Expectation from the hand form 2 r^{3/2}/√(GM).
+    let gm = 36.0_f64;
+    let mixed = ExternalField::new(Mock, PointMass(gm));
+    let inner = [0.1_f64, 0.2, 0.3];
+    let want: Vec<f64> = s
+        .pos
+        .iter()
+        .zip(inner)
+        .map(|(p, dt)| {
+            let r = p.length();
+            dt.min(2.0 * r * r.sqrt() / gm.sqrt())
+        })
+        .collect();
+    assert!(
+        want[0] < inner[0] && want[1] == inner[1] && want[2] == inner[2],
+        "testbed must actually mix the two sources, got {want:?}"
+    );
+    assert_eq!(mixed.max_stable_dt_per_particle(&s), want);
+    assert_eq!(mixed.max_stable_dt(&s), want[0]);
 }
 
 #[test]

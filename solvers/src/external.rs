@@ -7,12 +7,28 @@
 //! determinism / bit-exactness discipline carries straight through (the field
 //! is a pure function of position, and `+` of the same two values is the same
 //! value). The energy diagnostic adds `Σ mᵢ Φ(xᵢ)`, keeping `a = −∇Φ` consistent
-//! with the force (gated per model in `galaxy-ic`). Every non-force trait method
-//! (CFL bounds, coupled pairs, SF fields, the cached-gravity hooks) forwards to
-//! the inner solver, so an SPH composite wrapped in a rigid halo keeps its
-//! individual-timestep and star-formation plumbing intact.
+//! with the force (gated per model in `galaxy-ic`). The non-force trait methods
+//! (coupled pairs, SF fields, the cached-gravity hooks) forward to the inner
+//! solver, so an SPH composite wrapped in a rigid halo keeps its individual-
+//! timestep and star-formation plumbing intact. The two timestep bounds do NOT
+//! simply forward: they take the tighter of the inner solver's limit and the
+//! field's own, because a rigid field is a restoring force that can destabilize
+//! leapfrog by itself — and in test-particle mode it is the only thing that can
+//! constrain `dt` at all.
 
 use galaxy_core::{DVec3, ExternalPotential, ForceSolver, SfFields, State};
+
+/// The tighter of two timestep limits. NOT `f64::min`, which returns the non-NaN
+/// operand: a NaN limit means a solver or field could not state its own bound, and
+/// swallowing it would hand the run loop a plausible-looking number for a state
+/// that has no valid step. It propagates so the driver rejects it loudly.
+fn tighter(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else {
+        a.min(b)
+    }
+}
 
 /// Wrapped solver `S` (self-gravity of the live particles) plus the rigid field
 /// `P`. `inner: None` is the **test-particle** mode: no self-gravity at all, every
@@ -152,17 +168,38 @@ impl<S: ForceSolver, P: ExternalPotential> ForceSolver for ExternalField<S, P> {
         inner + ext
     }
 
+    /// The tighter of the inner solver's limit and the field's own. A rigid field
+    /// is a restoring force like any other: it can constrain the step, and in
+    /// test-particle mode it is the ONLY thing that can. Forwarding blindly to the
+    /// inner solver left `dt` unconstrained there.
     fn max_stable_dt(&self, state: &State) -> f64 {
-        self.inner
+        let inner = self
+            .inner
             .as_ref()
-            .map_or(f64::INFINITY, |s| s.max_stable_dt(state))
+            .map_or(f64::INFINITY, |s| s.max_stable_dt(state));
+        state
+            .pos
+            .iter()
+            .fold(inner, |acc, &x| tighter(acc, self.field.max_stable_dt(x)))
     }
 
+    /// Row-wise `min` of the inner solver's per-particle limit and the field's at
+    /// that row's position — the vector whose `min` is
+    /// [`max_stable_dt`](Self::max_stable_dt), as the trait requires.
     fn max_stable_dt_per_particle(&self, state: &State) -> Vec<f64> {
-        match self.inner.as_ref() {
+        let mut dt = match self.inner.as_ref() {
             Some(s) => s.max_stable_dt_per_particle(state),
             None => vec![f64::INFINITY; state.len()],
+        };
+        assert_eq!(
+            dt.len(),
+            state.len(),
+            "per-particle dt length must match particle count"
+        );
+        for (d, &x) in dt.iter_mut().zip(&state.pos) {
+            *d = tighter(*d, self.field.max_stable_dt(x));
         }
+        dt
     }
 
     fn coupled_pairs(&self, state: &State) -> Vec<(usize, usize)> {

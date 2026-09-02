@@ -32,6 +32,47 @@ pub enum SimError {
     Config(String),
 }
 
+/// Diagnose a timestep bound the variable-dt drivers cannot use, distinguishing the
+/// two opposite ways it fails. `+∞` means NOTHING constrains the step — no gas, and
+/// no external field with a finite stability limit — and the caller wants the
+/// fixed-dt `run`. Anything else non-positive (0, negative, NaN) means the bound
+/// COLLAPSED: some particle sits where no step is stable, typically the singular
+/// centre of a cuspy rigid halo, or the state has blown up. Returns `None` when the
+/// bound is usable. The two used to share one message blaming "no gas", which for a
+/// collapsed bound points at the wrong knob entirely.
+fn diagnose_dt_bound(limit: f64, what: &str, when: &str) -> Option<String> {
+    if limit.is_finite() && limit > 0.0 {
+        None
+    } else if limit == f64::INFINITY {
+        Some(format!(
+            "no timestep bound {when}: nothing constrains the step ({what} = +inf) — the              state has no gas and no external field with a finite stability limit. Use the              fixed-dt `run` for a collisionless run."
+        ))
+    } else {
+        Some(format!(
+            "timestep bound collapsed {when}: {what} = {limit}, so no step at all is stable.              A particle is where the force law is singular — the centre of a cuspy rigid              halo (soften it or keep particles out of it) — or the state has blown up."
+        ))
+    }
+}
+
+/// [`diagnose_dt_bound`] for the per-particle vector. A single non-positive entry is
+/// a collapse and is reported with the row that caused it: one particle in a cusp
+/// does not make the others unusable, but it does make the run wrong — and rung
+/// assignment would silently clamp it to the finest rung rather than complain.
+/// An all-`+∞` vector is the unbounded case. `None` when the vector is usable.
+fn diagnose_dt_bounds(dt: &[f64], when: &str) -> Option<String> {
+    if let Some((i, &d)) = dt.iter().enumerate().find(|(_, &d)| d.is_nan() || d <= 0.0) {
+        return diagnose_dt_bound(d, &format!("max_stable_dt_per_particle[{i}]"), when);
+    }
+    if !dt.iter().any(|d| d.is_finite()) {
+        return diagnose_dt_bound(
+            f64::INFINITY,
+            "every max_stable_dt_per_particle entry",
+            when,
+        );
+    }
+    None
+}
+
 /// Configuration for a run. Physics (G, θ) lives in the injected solver; this is
 /// the time loop, the snapshot cadence, and the metadata stamped into headers.
 #[derive(Clone, Debug, PartialEq)]
@@ -349,9 +390,10 @@ pub fn plan_block(limit: f64, prev_target: f64, remaining: f64, cfg: &AdaptiveCo
 /// recomputing it at block boundaries from `solver.max_stable_dt`. Header `step` is
 /// the output index `k`; header/state time is the exact `k · output_dt`.
 ///
-/// Errors on an invalid config, or if the initial CFL bound is not finite positive
-/// (adaptive dt requires gas present — a gas-free state returns `+∞`, which has no
-/// finite target; use the fixed-dt [`run`] for collisionless runs).
+/// Errors on an invalid config, or if the timestep bound is not finite positive — in
+/// either of the two opposite ways: `+∞` (nothing constrains the step; use the
+/// fixed-dt [`run`] for a collisionless run) or non-positive (the bound collapsed —
+/// a particle is where no step is stable). See [`diagnose_dt_bound`].
 pub fn run_adaptive(
     state: &mut State,
     solver: &mut dyn ForceSolver,
@@ -386,14 +428,12 @@ pub fn run_adaptive(
         return Err(SimError::Config("n_outputs must be >= 1".to_string()));
     }
 
-    // Adaptive dt needs a finite CFL bound to size the step. A gas-free state returns
-    // `+∞` (no hydro constraint) — use the fixed-dt `run` for collisionless runs.
+    // Adaptive dt needs a finite POSITIVE bound to size the step. Both ways of not
+    // having one are fatal, but they are opposite problems and get separate messages
+    // (see `diagnose_dt_bound`).
     let limit0 = solver.max_stable_dt(state);
-    if !(limit0.is_finite() && limit0 > 0.0) {
-        return Err(SimError::Config(format!(
-            "adaptive dt requires a finite positive CFL bound (gas present); \
-             max_stable_dt = {limit0}"
-        )));
+    if let Some(msg) = diagnose_dt_bound(limit0, "max_stable_dt", "at t = 0") {
+        return Err(SimError::Config(msg));
     }
 
     // Step 0: the IC, stamped at time 0 (output index 0 ↔ time 0 is the cadence
@@ -418,10 +458,10 @@ pub fn run_adaptive(
         let eps = 1e-12 * t_target.max(config.output_dt);
         while t < t_target - eps {
             let limit = solver.max_stable_dt(state);
-            if !(limit.is_finite() && limit > 0.0) {
-                return Err(SimError::Config(format!(
-                    "CFL bound became non-finite mid-run (t = {t}); max_stable_dt = {limit}"
-                )));
+            if let Some(msg) =
+                diagnose_dt_bound(limit, "max_stable_dt", &format!("mid-run (t = {t})"))
+            {
+                return Err(SimError::Config(msg));
             }
             let plan = plan_block(limit, prev_target, t_target - t, config);
             // Hold `plan.dt` fixed across the block; the cached position-only accel
@@ -689,16 +729,14 @@ pub fn run_individual(
         ));
     }
 
-    // The individual path needs at least one finite per-particle CFL limit (gas
-    // present) to size the base dt. An all-`+∞` (collisionless) state has none — use
-    // the fixed-dt `run` for those, per Scope.
+    // The individual path needs at least one finite POSITIVE per-particle limit to
+    // size the base dt. An all-`+∞` (collisionless) state has none — use the fixed-dt
+    // `run` for those, per Scope. A zero/NaN entry is the opposite failure and gets
+    // its own message (see `diagnose_dt_bounds`); left unchecked it would silently
+    // clamp that particle to the finest rung instead.
     let dt_pp0 = solver.max_stable_dt_per_particle(state);
-    if !dt_pp0.iter().any(|d| d.is_finite()) {
-        return Err(SimError::Config(
-            "individual timesteps require a finite per-particle CFL limit (gas present); \
-             all limits are +∞ — use the fixed-dt `run` for collisionless runs"
-                .to_string(),
-        ));
+    if let Some(msg) = diagnose_dt_bounds(&dt_pp0, "at t = 0") {
+        return Err(SimError::Config(msg));
     }
 
     // Step 0: the IC, stamped at time 0 (output index 0 ↔ time 0). Emit before any
@@ -767,10 +805,8 @@ pub fn run_individual(
                     config.grav_eta,
                 );
             }
-            if !dt_pp.iter().any(|d| d.is_finite()) {
-                return Err(SimError::Config(format!(
-                    "per-particle CFL limit became non-finite mid-run (t = {t}) — the run blew up"
-                )));
+            if let Some(msg) = diagnose_dt_bounds(&dt_pp, &format!("mid-run (t = {t})")) {
+                return Err(SimError::Config(msg));
             }
             // Base dt = courant·(coarsest finite CFL), capped; then clamp to `remaining`
             // so the block lands exactly on the output time (D3 — the only place all

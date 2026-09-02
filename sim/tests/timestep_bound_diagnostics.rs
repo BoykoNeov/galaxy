@@ -11,7 +11,8 @@
 //! Gates: each of the four refusal sites (adaptive at t=0 and mid-run; individual
 //! at t=0 and mid-run) names the cause it actually hit. Driven by mock solvers
 //! that return the bound directly, so these test the DRIVER's diagnosis and
-//! nothing else.
+//! nothing else. Plus the other side of the same change: a gas-free run in a rigid
+//! halo, which the adaptive driver used to refuse outright, now starts and lands.
 
 use galaxy_core::{DVec3, ForceSolver, LeapfrogKdk, State, StaticBackground};
 use galaxy_io::Header;
@@ -201,4 +202,69 @@ fn a_nan_bound_is_a_collapse_too_and_never_slips_through() {
         is_collapsed(&at_start),
         "individual, NaN at t=0: {at_start}"
     );
+}
+
+// --------------------------------------------------------------------------
+// The other half of the change: a run the adaptive driver used to REFUSE.
+// A collisionless disk in a rigid halo has no gas, so before the field could
+// report a bound this returned "no finite CFL bound (gas present)" and stopped.
+// It is exactly the configuration `unfurling-argent-arms` S0 wants (a disk with
+// zero halo particles), so the door being open is the point of the change — not
+// a physics gate, a "it starts, it runs, it lands" one.
+// --------------------------------------------------------------------------
+
+#[test]
+fn a_gas_free_run_in_a_rigid_halo_is_now_accepted_by_the_adaptive_driver() {
+    use galaxy_ic::{Plummer, RigidHalo, SphericalHalo};
+    use galaxy_solvers::{BarnesHut, ExternalField};
+
+    let halo = Plummer::new(1.0, 1.0, 1.0);
+    // Test particles on circular orbits well outside the core, where the bound is
+    // ~2/Ω and a courant of 0.25 gives a comfortably resolved orbit.
+    let (pos, vel): (Vec<DVec3>, Vec<DVec3>) = (1..=8)
+        .map(|k| {
+            let r = 1.0 + 0.25 * k as f64;
+            // v_c = sqrt(G M(<r)/r), from the halo's own enclosed mass.
+            let vc = (halo.g() * halo.enclosed_mass(r) / r).sqrt();
+            (DVec3::new(r, 0.0, 0.0), DVec3::new(0.0, vc, 0.0))
+        })
+        .unzip();
+    let n = pos.len();
+    let mut s = State::from_phase_space(pos, vel, vec![1e-12; n]);
+    let r0: Vec<f64> = s.pos.iter().map(|p| p.length()).collect();
+
+    let mut solver: ExternalField<BarnesHut, RigidHalo<Plummer>> =
+        ExternalField::test_particles(RigidHalo(halo));
+    let mut integ = LeapfrogKdk::new();
+    let cfg = AdaptiveConfig {
+        n_outputs: 4,
+        output_dt: 1.0,
+        ..adaptive_cfg()
+    };
+    let summary = run_adaptive(
+        &mut s,
+        &mut solver,
+        &mut integ,
+        &StaticBackground,
+        &cfg,
+        &mut NullSink,
+    )
+    .expect("a rigid field must supply the bound a gas-free state cannot");
+
+    assert_eq!(summary.snapshots_emitted, 5, "IC + one per output time");
+    assert!(summary.steps > 0, "the run must actually take steps");
+    assert!(
+        (summary.final_time - 4.0).abs() < 1e-12,
+        "must land on the last output time, got {}",
+        summary.final_time
+    );
+    // The step it chose was stable: every orbit is still an orbit.
+    for (i, p) in s.pos.iter().enumerate() {
+        let r = p.length();
+        assert!(
+            (r - r0[i]).abs() < 0.1 * r0[i],
+            "particle {i}: r {r} drifted off its circular orbit at {}",
+            r0[i]
+        );
+    }
 }

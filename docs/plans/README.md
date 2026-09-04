@@ -29,7 +29,7 @@ milestone bullet.
 | `tinted-octree-lanterns.md` | Adaptive light clustering + scatter tint | landed |
 | `umbral-lantern-lattice.md` | Per-light shadow volumes | landed |
 | `unfurling-argent-arms.md` | A big MW-like disk galaxy with blue spiral arms (S0–S4) | S0 GO, S1 + S2 landed; **S3 (blue arms via SF) and S4 (hero render) open** |
-| `anchored-argent-keel.md` | Scientific-hurdle sweep: kd-tree kNN, warm disk in a cusp, rigid external potential, Balsara switch — and the plan that follows from them | landed (this session); next steps inside |
+| `anchored-argent-keel.md` | Scientific-hurdle sweep: kd-tree kNN, warm disk in a cusp, rigid external potential, Balsara switch — and the plan that follows from them | landed; **N1 (rigid-halo knob) + N2 (Balsara knob) landed and the H2 experiment RUN** — result and the one open confound in `../HURDLES.md` H2 |
 
 The cross-cutting register of *open scientific problems* — as opposed to
 per-series plans — is [`../HURDLES.md`](../HURDLES.md).

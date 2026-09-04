@@ -945,6 +945,7 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
                 validate_disk(g, which)?;
                 positive(g.halo.mass, &format!("{which} halo mass"))?;
                 positive(g.halo.scale, &format!("{which} halo scale"))?;
+                no_rigid_halo(g.halo.rigid, "disk-plummer", which)?;
             }
             validate_counts(&[
                 ("halo1", counts.full.halo1, counts.quick.halo1),
@@ -1008,10 +1009,29 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
                     ));
                 }
             }
-            validate_counts(&[
-                ("halo", counts.full.halo, counts.quick.halo),
-                ("disk", counts.full.disk, counts.quick.disk),
-            ])?;
+            validate_counts(&[("disk", counts.full.disk, counts.quick.disk)])?;
+            // A rigid halo (H2) REPLACES the halo particles: the model still sets the
+            // rotation curve, but nothing samples it. Keeping both would count the
+            // halo mass twice — once in the tree walk, once in the field — so the
+            // counts must be 0. Conversely a LIVE halo still needs a positive count:
+            // `counts.halo` defaults to 0 only so a rigid scenario can omit the key.
+            if galaxy.halo.rigid {
+                for (what, n) in [("full", counts.full.halo), ("quick", counts.quick.halo)] {
+                    if n != 0 {
+                        return Err(format!(
+                            "a rigid halo replaces the halo particles, so \
+                             `counts.{what}.halo` must be 0 (got {n}); keeping both \
+                             counts the halo mass twice — once as particles, once as \
+                             the field"
+                        ));
+                    }
+                }
+            } else {
+                validate_counts(&[("halo", counts.full.halo, counts.quick.halo)])?;
+            }
+            // TWO progenitors either way. The halo is a model the disk orbits in, not
+            // a population that stopped existing, and disk particles keep
+            // `Progenitor(1)` — so palette index 1 must still be there.
             (2, false) // halo 0, disk 1
         }
         ModelSpec::DiskNfw {
@@ -1475,6 +1495,22 @@ fn validate_nfw(h: &NfwSpec, which: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Reject `halo.rigid` on a model kind that cannot honour it. `PlummerSpec` is shared
+/// across the disk kinds, so the key PARSES everywhere the moment it exists — and a
+/// knob that parses and is then ignored is exactly what this front-end refuses to
+/// allow. A pair kind is not merely unimplemented: its two halos travel with their
+/// galaxies, and `ExternalPotential` is a fixed field centred on the origin.
+fn no_rigid_halo(rigid: bool, kind: &str, which: &str) -> Result<(), String> {
+    if rigid {
+        return Err(format!(
+            "model kind `{kind}` takes no `rigid` halo on `{which}` — a rigid halo \
+             is a FIXED field at the origin, and a two-galaxy encounter's halos move \
+             with their galaxies; rigid halos are `disk-plummer-single`-only in v1"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_counts(counts: &[(&str, usize, usize)]) -> Result<(), String> {
     for (what, full, quick) in counts {
         if *full == 0 || *quick == 0 {
@@ -1773,8 +1809,16 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
     // The rigid halo ([model.galaxy].halo.rigid, H2) and the Balsara switch
     // ([model.gas].balsara, H4). Both are model facts, resolved once here so the
     // runtime bundle carries them and the pipeline never re-reads the spec.
-    let rigid_halo: Option<Plummer> = None;
-    let balsara = false;
+    let rigid_halo: Option<Plummer> = match &spec.model {
+        ModelSpec::DiskPlummerSingle { galaxy, .. } if galaxy.halo.rigid => {
+            Some(Plummer::new(G, galaxy.halo.mass, galaxy.halo.scale))
+        }
+        _ => None,
+    };
+    let balsara = match &spec.model {
+        ModelSpec::DiskPlummer { gas: Some(gas), .. } => gas.balsara,
+        _ => false,
+    };
 
     // Adiabatic gas EOS ([model.gas].gamma, H5-C): only a `disk-plummer` with a
     // `[model.gas]` table can be adiabatic; every other model is isothermal/gas-free.
@@ -2055,12 +2099,19 @@ fn single_disk_info(
     let r_ref = 2.0 * g.scale_length;
     let t_orbit = std::f64::consts::TAU * r_ref / disk.circular_velocity(r_ref);
     let t_total = sim.n_steps as f64 * sim.dt;
+    // A rigid halo is not "halo 0": the halo is still there, setting the rotation
+    // curve — it is just an analytic field instead of particles. Saying so is what
+    // stops a reader of the run header from taking this for a bare disk.
+    let halo_word = if g.halo.rigid {
+        "rigid halo, 0 particles".to_string()
+    } else {
+        format!("halo {}", c.halo)
+    };
     format!(
-        "IC: {} particles (halo {} + disk {}), disk particle mass {disk_particle_mass:.3e}; \
-         disk/halo = {:.2}, Q_0 = {}, eps={}; T={t_total:.0} = {:.1} rotations at R={r_ref} \
-         (T_orb={t_orbit:.3}, {:.0} steps/rotation)",
+        "IC: {} particles ({halo_word} + disk {}), disk particle mass \
+         {disk_particle_mass:.3e}; disk/halo = {:.2}, Q_0 = {}, eps={}; T={t_total:.0} = \
+         {:.1} rotations at R={r_ref} (T_orb={t_orbit:.3}, {:.0} steps/rotation)",
         state.len(),
-        c.halo,
         c.disk,
         g.disk_mass / g.halo.mass,
         g.toomre_q.map_or("cold".to_string(), |q| q.to_string()),
@@ -2161,6 +2212,7 @@ mod tests {
                     halo: PlummerSpec {
                         mass: 1.0,
                         scale: 1.0,
+                        rigid: false,
                     },
                     inclination_deg: 0.0,
                     argument_deg: 0.0,
@@ -2174,6 +2226,7 @@ mod tests {
                     halo: PlummerSpec {
                         mass: 0.7,
                         scale: 0.9,
+                        rigid: false,
                     },
                     inclination_deg: 0.0,
                     argument_deg: 0.0,

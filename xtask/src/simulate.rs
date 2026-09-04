@@ -17,13 +17,14 @@ use std::path::Path;
 
 use galaxy_core::{LeapfrogKdk, LeapfrogKdkThermal, State, StaticBackground};
 use galaxy_gpu::GpuResidentLeapfrog;
+use galaxy_ic::RigidHalo;
 use galaxy_io::Header;
 use galaxy_sim::{
     plan_block, run, run_adaptive, run_individual, AdaptiveConfig, DirectorySink, IndividualConfig,
     RunSummary, SimConfig, SnapshotSink, ThermalArm,
 };
 use galaxy_solvers::sph::{DensityConfig, Eos, GravitySph, HydroParams};
-use galaxy_solvers::{BarnesHut, TreeGravity};
+use galaxy_solvers::{BarnesHut, ExternalField, TreeGravity};
 
 use crate::cfl_guard::{CflGuard, C_CFL};
 use crate::spec::{AdaptiveSpec, IndividualMode, IndividualSpec, Scenario};
@@ -92,6 +93,26 @@ pub fn simulate_snapshots(
             // an SF recipe would step the gas but silently drop every conversion (no gate
             // red), so reject it loud. The CPU-resident readback/re-upload +
             // `reattach_columns` Species-flip boundary is a tracked follow-up.
+            // A rigid halo (H2) is unreachable here through the front-end — v1 allows
+            // it only on the gas-free `disk-plummer-single` kind — but the SPH
+            // composite is NOT wrapped in `ExternalField`, so a gas-rich rigid run
+            // would silently drop the halo entirely. Refuse rather than leave that for
+            // the next person to discover.
+            if s.rigid_halo.is_some() {
+                return Err("a rigid halo is not wired on the gas path: the SPH \
+                            composite is not wrapped in the external field, so the \
+                            run would silently drop the halo"
+                    .into());
+            }
+            // The Balsara shear switch (H4) is CPU-only: the GPU SPH kernels do not
+            // implement it and would step the gas with plain Monaghan viscosity while
+            // the scenario asks for the switch — a silent wrong answer, not an error.
+            if s.balsara && backend != Backend::Cpu {
+                return Err("the Balsara shear switch is CPU-only (the GPU SPH \
+                            kernels do not implement it and would run plain \
+                            Monaghan viscosity instead)"
+                    .into());
+            }
             if s.sf.is_some() && backend != Backend::Cpu {
                 return Err(
                     "star formation is CPU-only (the GPU-resident SPH path does \
@@ -126,8 +147,12 @@ pub fn simulate_snapshots(
                 }
             }
 
+            // The ONE `HydroParams` construction: the adiabatic arm derives from it
+            // (`..hydro`) and the individual arm takes it verbatim, so the switch
+            // cannot reach one gas path and miss another.
             let hydro = HydroParams {
                 eos: Eos::Isothermal { c_s: sound_speed },
+                balsara: s.balsara,
                 ..HydroParams::default()
             };
             let density_cfg = DensityConfig::default();
@@ -247,18 +272,48 @@ pub fn simulate_snapshots(
             }
         }
         // Gas-free: the pre-M7c pipeline, byte-for-byte — plain Barnes-Hut, plain
-        // DirectorySink, no CFL guard.
+        // DirectorySink, no CFL guard — unless the scenario asks for a rigid halo.
         None => {
-            let mut solver = BarnesHut::new(G, s.eps, THETA);
             let mut sink = DirectorySink::new(snap_dir)?;
-            Ok(run(
-                &mut state,
-                &mut solver,
-                &mut integ,
-                &bg,
-                &cfg,
-                &mut sink,
-            )?)
+            match s.rigid_halo {
+                // A rigid halo (H2, `[model.galaxy].halo.rigid`): self-gravity of the
+                // live (disk-only) particles PLUS the smooth `−G M(<r)/r²` the halo
+                // particles would have sampled — the same field the disk's rotation
+                // curve was built on. Backend is not consulted: the gas-free path has
+                // always been CPU (its byte-identity gate depends on that), and the
+                // GPU-resident stepper has no external-field hook regardless.
+                //
+                // NOTE `run` is the FIXED-dt driver: it never consults
+                // `ForceSolver::max_stable_dt`, so `RigidHalo`'s `2/ω_max` bound does
+                // not protect this path. It does not need to — v1 rigid is Plummer-only
+                // and a Plummer field is finite at its centre (bound 2.0 at the S0
+                // parameters, against a `dt` of 0.02). A cuspy rigid halo would have a
+                // bound of ZERO there, so wiring one up means wiring up a `dt` check
+                // with it.
+                Some(halo) => {
+                    let mut solver =
+                        ExternalField::new(BarnesHut::new(G, s.eps, THETA), RigidHalo(halo));
+                    Ok(run(
+                        &mut state,
+                        &mut solver,
+                        &mut integ,
+                        &bg,
+                        &cfg,
+                        &mut sink,
+                    )?)
+                }
+                None => {
+                    let mut solver = BarnesHut::new(G, s.eps, THETA);
+                    Ok(run(
+                        &mut state,
+                        &mut solver,
+                        &mut integ,
+                        &bg,
+                        &cfg,
+                        &mut sink,
+                    )?)
+                }
+            }
         }
     }
 }

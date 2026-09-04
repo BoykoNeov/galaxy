@@ -95,23 +95,84 @@ Two things to carry forward into N1:
   is finite at its centre and is the safe default for N1; a rigid Hernquist/NFW
   needs particles kept out of the cusp or the centre softened.
 
+## N1 + N2 — LANDED, and what N1's experiment measured
+
+### N1 — the rigid-halo knob, two doors
+
+Both reach the same substitution: the halo's gravity supplied as the smooth
+`-G M(<r)/r^2` its particles would have sampled, instead of sampling them.
+
+- **`galaxy-xtask isolated-disk --rigid-halo`** — the instrument. S0's whole
+  particle ladder ran through this runner, so the H2 experiment had to run
+  through it too or the comparison would not be controlled. The solver choice
+  moved into `galaxy_xtask::isolated_disk` to be testable at all, the same
+  extraction `simulate` made for the movie pipeline's gas-gated choice (M7c, D6);
+  the CPU and GPU arms are gated byte-identical to the loop the binary inlined
+  before.
+- **`[model.galaxy].halo.rigid = true`** on `disk-plummer-single` — the
+  production knob. `build_scenario` samples `counts.halo = 0` and records the
+  Plummer model on `Scenario`; `simulate_snapshots` wraps gravity in
+  `ExternalField::new(BarnesHut, RigidHalo(halo))`.
+
+Gated: a rigid build is exactly `counts.disk` particles all tagged
+`Progenitor(1)`, the simulate seam is byte-identical to a hand-assembled
+`ExternalField`, a scenario without the key is the pre-H2 pipeline byte-for-byte,
+and every shipped preset stays live. Rejections, all loud: `rigid` on a
+two-galaxy kind (its halos MOVE; `ExternalPotential` is a fixed field at the
+origin — and `PlummerSpec` is shared, so the key parses there and would otherwise
+be silently ignored), `rigid` alongside live halo particles (the halo mass would
+be counted twice), gas + rigid at the simulate seam, and `--rigid-halo --gpu`.
+
+**The palette rule was deliberately not relaxed.** A rigid scenario still has TWO
+progenitors: the halo is a model the disk orbits in, not a population that
+stopped existing, and disk particles keep `Progenitor(1)` — so palette index 1
+must still be there. The shipped `spiral` preset needs no `[look]` edit to go
+rigid.
+
+### The H2 experiment: mostly numerical, one confound left open
+
+Full numbers and provenance in `../HURDLES.md` H2. The headline: same seed, same
+40k disk realization, 6 rotations, identical binning —
+
+| at t = 48 | live 80k halo | rigid halo |
+| --- | --- | --- |
+| mean sigma_R | +64% | +21% |
+| Q at R = 1.38 / 1.53 | 3.17 / 3.19 | 1.94 / 1.99 |
+| A2/floor at R = 0.22 | 12.8 | 2.2 |
+
+The outer disk's climb to Q ~ 3 is NOT an unavoidable consequence of growing
+arms — the same disk in a rigid halo grows the same arms and ends inside the
+amplifying regime. But a rigid halo removes shot noise and the halo's dynamical
+RESPONSE in one move, and the bar rows show the second effect plainly (a live
+halo absorbs angular momentum from the bar, which is why live-halo bars grow
+stronger). So "ship the spiral movies on a rigid halo" does not follow yet. The
+discriminating run is named in H2: the same LIVE setup with 160k halo particles
+(half the halo particle mass, response intact).
+
+Cost worth recording: the rigid arm ran 40k particles in 4 m 11 s against the
+live arm's 120k in 28 min — 6.7x cheaper for the same disk, which is what makes
+a ladder of rigid runs affordable at all.
+
+### N2 — `[model.gas] balsara`
+
+`[model.gas] balsara = true` -> `HydroParams.balsara`. Gated: `balsara = false`
+WRITTEN OUT is bit-identical to omitting the key (stronger than the
+knob-absent gate the plan first named — omitting it tests serde's default,
+writing it tests the whole path from the key through `Scenario` into
+`HydroParams`), `true` moves the gas trajectory, the shipped `gasrich*` presets
+are untouched, and the GPU backends reject it loud with a readable message rather
+than at a kernel assert. Threaded at the ONE `HydroParams` construction site, so
+the adiabatic arm (`..hydro`) and the individual arm cannot pick up one and miss
+the other.
+
 ## Next steps (with gates)
 
-- **N1 — rigid-halo knob + the S0 rerun (the H2 experiment).**
-  `[model.galaxy] halo = { ..., rigid = true }` on `disk-plummer-single`
-  (later the pair kinds): `build_scenario` samples `n_halo = 0` and records the
-  halo model on `Scenario`; `simulate_snapshots` wraps the gravity solver in
-  `ExternalField::new(solver, RigidHalo(halo))`. Rejections: GPU backend
-  (`GpuResidentLeapfrog` has no external-field hook) and gas SPH paths until
-  wired. Gates: a rigid `spiral` build has exactly `n_disk` particles, all
-  `Progenitor(1)`; the simulate seam produces the same snapshot bytes as a
-  hand-assembled `ExternalField` run; `[rig]`/`[look]` untouched. Then run
-  S0's 120k config rigid and read σ_R(R, t) against the live run — the
-  decision table is in `HURDLES.md` H2.
-- **N2 — `[model.gas] balsara = true`.** Spec knob → `HydroParams.balsara`;
-  gate: gasrich presets stay byte-identical with the knob absent; the S3 gas
-  disk runs with it on. GPU backend rejects (already asserted in the kernels;
-  add the readable front-end error).
+- **N1b — the H2 discriminator.** `isolated-disk --n-halo 160000` (same 40k disk,
+  same 1.0 halo mass, same everything else) and read `arm-strength --rmax 1.746`
+  against both arms above. Decides whether the rigid arm's flat Q came from
+  removing halo shot noise or from removing the halo's dynamical response — see
+  `../HURDLES.md` H2 for the decision table.
+
 - **N3 — re-measure S2 prep at 120k** with `disk-scaling --render-probe` on
   the production box; update the S2 table. Expected: prep ≪ sim.
 - **N4 — scope call: warm cuspy presets.** `toomre_q = 1.5` on

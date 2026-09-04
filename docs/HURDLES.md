@@ -9,8 +9,9 @@ choosing physics work; add an entry when a run teaches something the plans did
 not predict.
 
 Status legend: **RESOLVED** (landed + gated), **TOOLED** (the instrument to
-settle it exists, the experiment has not been run), **OPEN**, **PARKED**
-(deliberately not pursued until a stated trigger).
+settle it exists, the experiment has not been run), **MEASURED** (the experiment
+has run and is written down here, but it did not close the question), **OPEN**,
+**PARKED** (deliberately not pursued until a stated trigger).
 
 ---
 
@@ -32,36 +33,80 @@ settle it exists, the experiment has not been run), **OPEN**, **PARKED**
   table. Expectation: prep drops from ~3 h to well under a minute for the run,
   making the 120k–200k spiral movie sim-bound.
 
-## H2 — The outer disk heats out of the amplifying regime regardless of N — TOOLED
+## H2 — The outer disk heats out of the amplifying regime — MEASURED; mostly numerical, one confound OPEN
 
-- **Evidence.** S0 RESULT: σ_R falls only 0.279 → 0.233 from 6k to 120k
-  particles (decelerating, not 1/N), and the outer disk (R ≳ 1.4) reaches
-  Q ≈ 3.2 at every rung. Arms survive (GO) but are open-pitch, flocculent and
-  bar-dominated. The timestep was ruled out (16× dt refinement left σ_R
-  unchanged).
-- **Mechanism, unresolved.** Two candidates the S0 data cannot separate:
-  (a) shot noise + two-body relaxation from the **live halo** (numerical —
-  80k halo particles heat a 40k disk), (b) **self-heating by the transient
-  spirals themselves** (physical — swing-amplified arms scatter stars; real
-  isolated stellar disks heat this way too). More particles attack (a) only.
-- **Done (this sweep).** The instrument: `core::ExternalPotential`,
-  `solvers::ExternalField<S, P>` (adds a rigid analytic field to any
-  `ForceSolver`; `inner: None` = test particles) and `ic::RigidHalo<H>` (any
-  `SphericalHalo` as that field, the same `G M(<r)/r²` the disk IC's rotation
-  curve is built on). Gated: a cold disk with **zero** halo particles holds one
-  orbit at r_half 1.3% / r90 2.6% (live-halo band: 20%), L_z to the tree's
-  own 1.3e-4 monopole leak, test particles conserve their own E to 2e-8.
-- **The experiment (next).** Re-run S0's 120k configuration with the halo rigid
-  (40k disk particles only, ~3× cheaper). Same `arm-strength` tool, same
-  criterion. Readout: if σ_R(R, t) in the outer disk still climbs to Q ≈ 3 →
-  the heating is (b), physical, and the lever is **gas** (dissipative; S3) — not
-  N and not the halo. If σ_R stays flat → it was (a), and the production
-  spiral runs should use the rigid halo (or a much heavier live halo). Needs the
-  `[model]` rigid-halo knob in xtask (specified in `anchored-argent-keel.md`).
-- **Caveat recorded.** A lone disk is recentred on its own COM by `sample`, so
-  with no halo particles it sits O(R/√N) off the rigid centre (a slosh mode:
-  5% at N = 400, 0.25% at 40k). Skip the recentre when the halo is rigid if
-  that ever matters.
+- **Evidence (S0).** σ_R falls only 0.279 → 0.233 from 6k to 120k particles
+  (decelerating, not 1/N), and the outer disk (R ≳ 1.4) reaches Q ≈ 3.2 at every
+  rung. Arms survive (GO) but are open-pitch, flocculent and bar-dominated. The
+  timestep was ruled out (16× dt refinement left σ_R unchanged).
+- **Mechanism, the two candidates.** (a) shot noise + two-body relaxation from the
+  **live halo** (numerical — 80k halo particles heat a 40k disk), (b) **self-heating
+  by the transient spirals themselves** (physical — swing-amplified arms scatter
+  stars). More particles attack (a) only.
+- **The instrument.** `core::ExternalPotential`, `solvers::ExternalField<S, P>` and
+  `ic::RigidHalo<H>` (any `SphericalHalo` as a rigid analytic field, the same
+  `G M(<r)/r²` the disk IC's rotation curve is built on). Reachable two ways:
+  `galaxy-xtask isolated-disk --rigid-halo` (S0's own runner, so the arms are
+  measured through the same loop the baseline was) and the scenario knob
+  `[model.galaxy].halo.rigid = true` on `disk-plummer-single`.
+
+### The experiment, run
+
+Two arms, same seed, same 40k-particle disk realization (`ExponentialDisk::sample`
+draws disk positions from a stream independent of the halo count, so the ICs differ
+only by the recentre), same `dt`, `eps`, and 6 rotations. Live arm = the retained
+`s0_n120k` (80k live halo particles, dev profile, 28 min); rigid arm =
+`h2_rigid_120k` (0 halo particles + the analytic field, release profile, 4 m 11 s).
+Both read with `arm-strength --rmax 1.746` so the binning is literally identical.
+
+| at t = 48 (6 rotations) | live 80k halo | rigid halo |
+| --- | --- | --- |
+| mean σ_R, t=0 → t=48 | 0.1425 → 0.2334 (**+64%**) | 0.1426 → 0.1726 (**+21%**) |
+| σ_z, t=0 → t=48 | 0.0992 → 0.1132 (+14%) | 0.0992 → 0.1021 (+3%) |
+| Q at R = 1.38 / 1.53 | **3.17 / 3.19** | **1.94 / 1.99** |
+| A₂/floor at R = 0.22 | 12.8 | 2.2 |
+| Σ at R = 0.22 | 0.247 | 0.190 |
+
+**What this settles.** The outer disk's climb to Q ≈ 3 is **not** an unavoidable
+consequence of growing arms. Remove the live halo and the same disk, growing the
+same arms, ends the run at Q ≈ 2 — inside the amplifying regime, with two thirds
+less radial heating. Mechanism (a) is the dominant term, and "more particles will
+not help" (S0's reading) was right only for the *halo* the live run had.
+
+**What it does not settle — and why the production recommendation is NOT yet
+made.** A rigid halo removes halo shot noise and the halo's **dynamical response**
+in the same move, and the second is real physics: a live halo absorbs angular
+momentum from the bar, which is why live-halo bars grow stronger (Athanassoula
+2003). The inner rows above show exactly that — the live run built a much stronger,
+denser bar (A₂/floor 12.8 vs 2.2, Σ 0.247 vs 0.190, 2542 vs 1457 particles in the
+innermost bin). So this run cannot say whether the flat rigid Q came from removing
+the noise or from removing the response, and **"ship the spiral movies on a rigid
+halo" does not follow from it**.
+
+**The discriminating run (next).** The *same* live setup with a **heavier halo**:
+160k halo particles, unchanged 1.0 halo mass, unchanged 40k disk. That halves the
+halo particle mass — halving the relaxation heating — while keeping the halo's
+response intact. If σ_R growth falls toward the rigid arm's +21%, shot noise is
+confirmed and the lever is halo resolution (or a rigid halo, accepting the loss of
+bar–halo coupling). If it stays near +64%, the rigid arm's flat Q was the missing
+response rather than the missing noise, and the whole reading inverts. Costed at
+~5× the rigid arm through the same runner.
+
+**Caveats pinned.**
+
+- `arm-strength` bins about the ORIGIN and never recentres. That is safe here:
+  `ExponentialDisk::sample` puts the sampled disk's COM exactly at the origin,
+  which is exactly where the rigid field is centred, so the disk starts on the
+  field centre and only sloshes at O(R/√N) ≈ 0.25% at 40k — two orders below the
+  20%+ σ_R signal. The live arm is pinned by its 80k halo particles.
+- The two arms ran under different cargo profiles (dev opt-2 vs release). f64
+  without fast-math is bit-stable across opt levels, and the t = 0 rows agree to
+  four decimals (0.1425 vs 0.1426) across the whole readout, which is the evidence.
+- `run` is the FIXED-dt driver and never consults `ForceSolver::max_stable_dt`, so
+  `RigidHalo`'s `2/ω_max` leapfrog bound does not protect either rigid path. It does
+  not need to: v1 rigid is Plummer-only, whose central bound at these parameters is
+  2.0 against a `dt` of 0.02. A cuspy rigid halo has a bound of **zero** at its
+  centre, so wiring one up means wiring up a `dt` check with it.
 
 ## H3 — Warm (Toomre-Q) disk in a cuspy halo — RESOLVED, one caveat pinned
 
@@ -102,9 +147,14 @@ settle it exists, the experiment has not been run), **OPEN**, **PARKED**
   Gated: < 3% of the viscous force and heating survive in a curved shear flow,
   a uniform compression keeps its heating to 0.1%, momentum + angular momentum
   at roundoff, parallel ≡ serial ≡ active. GPU SPH entry points reject it loud.
-- **Still to do.** A `[model.gas] balsara = true` knob (spec → `HydroParams`);
-  ON for the S3 gas disk. GPU port only if GPU SPH becomes the production path
-  (H6 says it is not).
+- **Knob landed.** `[model.gas] balsara = true` → `HydroParams.balsara`
+  (`docs/plans/anchored-argent-keel.md` N2). Gated: `balsara = false` written out
+  is bit-identical to omitting the key, `true` moves the gas trajectory, the
+  shipped `gasrich*` presets are untouched, and the GPU backends reject it loud
+  (their kernels do not implement the switch and would otherwise run plain
+  Monaghan viscosity while the scenario asked for the switch). Turn it ON for the
+  S3 gas disk. GPU port only if GPU SPH becomes the production path (H6 says it
+  is not).
 - **Test lesson worth keeping.** On a symmetric stencil a *linear* velocity
   field has ∇²v = 0, so the net viscous force cancels exactly; force-level
   viscosity gates need curvature (v = k y²), gradient-level gates do not.

@@ -57,11 +57,19 @@ positions from a stream independent of the halo count, so the ICs differ only by
 recentre), same `dt` = 0.02003, same `eps` = 0.02, same 2400 steps / 6 rotations,
 all read with `arm-strength --rmax 1.746` so the binning is literally identical:
 
-| arm | dir under `M:/claud_projects/temp/` | halo | wall |
-| --- | --- | --- | --- |
-| live, baseline | `s0_n120k` | 80k live particles | 28 min (dev) |
-| live, 2× resolution | `h2_heavy_halo` | 160k live particles, **half the particle mass** | 54 min (release) |
-| rigid | `h2_rigid_120k` | 0 particles + analytic field | 4 m 11 s (release) |
+| arm | dir under `M:/claud_projects/temp/` | halo |
+| --- | --- | --- |
+| live, baseline | `s0_n120k` | 80k live particles |
+| live, 2× resolution | `h2_heavy_halo` | 160k live particles, **half the particle mass** |
+| rigid | `h2_rigid_120k` | 0 particles + analytic field |
+
+Wall times were 28 min / 54 min / 4 m 11 s respectively, but do **not** mine a
+scaling law out of those three numbers: the baseline ran under the dev opt-2
+profile and the other two under release, at three different particle counts.
+Cross-profile, they bound rather than measure. The one same-profile pair is the
+two release runs — 200k in 54 m 47 s against 40k in 4 m 11 s — and even that is a
+5× change in N, so read it as "a rigid arm is roughly an order of magnitude
+cheaper here", not as an exponent.
 
 **Read σ_R at fixed radius, not as a disk mean.** The live arms move mass inward
 (Σ at R = 0.073 ends at 0.4556 / 0.3822 against the rigid arm's 0.2191; innermost
@@ -104,8 +112,8 @@ grew the structure that heats it.
 the spiral presets to a rigid halo.** When the rigid arm looked like noise removal
 this was caution; now that the heating tracks the bar, a rigid halo is deleting
 physics, not noise. It stays what it was built to be — a controlled instrument for
-isolating halo effects, and a 6.7× cheaper runner for look-dev where the bar is not
-the subject.
+isolating halo effects, and a roughly order-of-magnitude cheaper runner for
+look-dev where the bar is not the subject (it carries a third of the particles).
 
 **Still open — the untested variable.** Every arm above ran **40k disk particles**.
 Shot noise *in the disk*, swing-amplified into transient spirals that then scatter

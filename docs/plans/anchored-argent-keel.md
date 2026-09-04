@@ -161,9 +161,12 @@ So the production recommendation is unchanged and better supported: do NOT ship 
 spiral movies on a rigid halo. It stays a controlled instrument, plus a cheap runner
 for look-dev where the bar is not the subject.
 
-Cost worth recording: the rigid arm ran 40k particles in 4 m 11 s against the
-live arm's 120k in 28 min — 6.7x cheaper for the same disk, which is what makes
-a ladder of rigid runs affordable at all.
+Cost worth recording, with the caveat attached: the rigid arm ran 40k particles
+in 4 m 11 s against the live baseline's 120k in 28 min, but those two crossed
+cargo profiles (release vs dev opt-2), so that ratio bounds rather than measures.
+The clean same-profile pair is the two release runs, 40k in 4 m 11 s against 200k
+in 54 m 47 s. Either way a rigid arm is roughly an order of magnitude cheaper,
+which is what makes a ladder of rigid runs affordable at all.
 
 ### N2 — `[model.gas] balsara`
 

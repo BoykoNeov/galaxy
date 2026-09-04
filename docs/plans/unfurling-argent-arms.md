@@ -74,6 +74,15 @@ failure is silent**: it renders as a smooth, featureless disk, with no gate red
 and no error. Discovering it *after* the 100k–200k scale work would be the
 expensive way to learn it.
 
+> **Measured later, and the mechanism named here did NOT survive** (2026-09-04,
+> `../HURDLES.md` H2). The rigid-potential instrument this section asks for was
+> built and run as a three-arm experiment. Doubling the halo particle count —
+> halving each halo particle's mass, and so halving the relaxation heating rate —
+> changed the outer heating by nothing. Halo shot noise is not what heats this
+> disk; the live halo's dynamical *response*, and the strong bar it permits, is
+> the suspect. The failure mode described above is still real and still silent —
+> only its cause is different.
+
 Two prior findings from this repo point at the same place and are inputs, not
 speculation:
 
@@ -196,8 +205,9 @@ climb, so the integrator is not manufacturing any of this.
 0.244 → 0.233. That is a decelerating trend, *not* the 1/N falloff pure two-body
 relaxation would give, and the outer disk (R ≳ 1.4) still reaches Q ≈ 3.2 at
 every rung. **More particles will not fix the outer disk.** That is the honest
-read, and it is what makes the levers below matter for S3/S4 rather than being
-optional polish.
+read — and it was re-tested head-on in `../HURDLES.md` H2 with a doubled
+halo and survived unchanged. It is what makes the levers below matter for
+S3/S4 rather than being optional polish.
 
 **2. The morphology resolves with N: bar at 15k → barred spiral at 120k.** This
 is the phase machinery doing the job it was built for, and it needed

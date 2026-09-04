@@ -129,25 +129,37 @@ stopped existing, and disk particles keep `Progenitor(1)` — so palette index 1
 must still be there. The shipped `spiral` preset needs no `[look]` edit to go
 rigid.
 
-### The H2 experiment: mostly numerical, one confound left open
+### The H2 experiment: halo resolution ruled out, the bar is the suspect
 
-Full numbers and provenance in `../HURDLES.md` H2. The headline: same seed, same
-40k disk realization, 6 rotations, identical binning —
+Full numbers and provenance in `../HURDLES.md` H2. Three arms, same seed, same
+bit-identical 40k disk realization, same dt/eps, 6 rotations, identical binning.
+Quote sigma_R at FIXED RADIUS, not the disk mean: the live arms migrate mass
+inward into the hot bar region, so a whole-disk mean mixes heating with migration.
 
-| at t = 48 | live 80k halo | rigid halo |
-| --- | --- | --- |
-| mean sigma_R | +64% | +21% |
-| Q at R = 1.38 / 1.53 | 3.17 / 3.19 | 1.94 / 1.99 |
-| A2/floor at R = 0.22 | 12.8 | 2.2 |
+| at t = 48 | live 80k halo | live 160k halo | rigid halo |
+| --- | --- | --- | --- |
+| sigma_R growth at R = 1.382 | +119% | +113% | +52% |
+| sigma_R growth at R = 1.673 | +168% | +162% | +74% |
+| Q at R = 1.38 / 1.53 | 3.17 / 3.19 | 3.40 / 3.32 | 1.94 / 1.99 |
+| A2/floor at R = 0.22 (the bar) | 12.8 | 11.1 | 2.2 |
 
-The outer disk's climb to Q ~ 3 is NOT an unavoidable consequence of growing
-arms — the same disk in a rigid halo grows the same arms and ends inside the
-amplifying regime. But a rigid halo removes shot noise and the halo's dynamical
-RESPONSE in one move, and the bar rows show the second effect plainly (a live
-halo absorbs angular momentum from the bar, which is why live-halo bars grow
-stronger). So "ship the spiral movies on a rigid halo" does not follow yet. The
-discriminating run is named in H2: the same LIVE setup with 160k halo particles
-(half the halo particle mass, response intact).
+Doubling the halo particle count halves each halo particle's mass, and so halves
+the two-body relaxation heating rate. It changed the outer heating by NOTHING, at
+every radius. Halo resolution is not the lever, and S0's original "more particles
+will not help" is restored. The first reading taken off the rigid arm alone —
+"mostly numerical" — is withdrawn; it is written up as withdrawn in H2 rather than
+left to be found by whoever reads the ledger next.
+
+That re-reads the rigid arm. Rigid differs from live in exactly two ways:
+graininess and the halo's dynamical RESPONSE. The ladder rules out the first, so
+what is left is the second — and the bar row says it plainly: both live arms grow a
+strong bar, the rigid arm does not, because a live halo absorbs the bar's angular
+momentum and a rigid one cannot (Athanassoula 2003). The rigid disk is cool because
+it never grew the structure that heats it.
+
+So the production recommendation is unchanged and better supported: do NOT ship the
+spiral movies on a rigid halo. It stays a controlled instrument, plus a cheap runner
+for look-dev where the bar is not the subject.
 
 Cost worth recording: the rigid arm ran 40k particles in 4 m 11 s against the
 live arm's 120k in 28 min — 6.7x cheaper for the same disk, which is what makes
@@ -167,11 +179,13 @@ the other.
 
 ## Next steps (with gates)
 
-- **N1b — the H2 discriminator.** `isolated-disk --n-halo 160000` (same 40k disk,
-  same 1.0 halo mass, same everything else) and read `arm-strength --rmax 1.746`
-  against both arms above. Decides whether the rigid arm's flat Q came from
-  removing halo shot noise or from removing the halo's dynamical response — see
-  `../HURDLES.md` H2 for the decision table.
+- **N1b — the disk-N ladder** (the ONE variable H2's three arms did not move:
+  every arm ran 40k disk particles). `isolated-disk --n-disk 40000/80000/160000`
+  against a fixed 80k live halo, read with `arm-strength --rmax 1.746`, comparing
+  outer sigma_R growth at fixed radius. Falling with disk N => the heating is
+  swing-amplified DISK shot noise and the lever is disk resolution; flat => it is
+  the bar and arms doing real physics, which makes it a modelling choice rather
+  than a bug. Note the readout must be per-annulus, not the disk mean.
 
 - **N3 — re-measure S2 prep at 120k** with `disk-scaling --render-probe` on
   the production box; update the S2 table. Expected: prep ≪ sim.

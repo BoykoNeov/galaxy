@@ -33,7 +33,7 @@ has run and is written down here, but it did not close the question), **OPEN**,
   table. Expectation: prep drops from ~3 h to well under a minute for the run,
   making the 120k–200k spiral movie sim-bound.
 
-## H2 — The outer disk heats out of the amplifying regime — MEASURED; mostly numerical, one confound OPEN
+## H2 — The outer disk heats out of the amplifying regime — MEASURED; it is the halo's RESPONSE, not its graininess
 
 - **Evidence (S0).** σ_R falls only 0.279 → 0.233 from 6k to 120k particles
   (decelerating, not 1/N), and the outer disk (R ≳ 1.4) reaches Q ≈ 3.2 at every
@@ -41,8 +41,8 @@ has run and is written down here, but it did not close the question), **OPEN**,
   timestep was ruled out (16× dt refinement left σ_R unchanged).
 - **Mechanism, the two candidates.** (a) shot noise + two-body relaxation from the
   **live halo** (numerical — 80k halo particles heat a 40k disk), (b) **self-heating
-  by the transient spirals themselves** (physical — swing-amplified arms scatter
-  stars). More particles attack (a) only.
+  by the non-axisymmetric structure** the live halo permits (physical — a strong bar
+  and swing-amplified arms scatter stars). More particles attack (a) only.
 - **The instrument.** `core::ExternalPotential`, `solvers::ExternalField<S, P>` and
   `ic::RigidHalo<H>` (any `SphericalHalo` as a rigid analytic field, the same
   `G M(<r)/r²` the disk IC's rotation curve is built on). Reachable two ways:
@@ -50,47 +50,71 @@ has run and is written down here, but it did not close the question), **OPEN**,
   measured through the same loop the baseline was) and the scenario knob
   `[model.galaxy].halo.rigid = true` on `disk-plummer-single`.
 
-### The experiment, run
+### The experiment, run — three arms
 
-Two arms, same seed, same 40k-particle disk realization (`ExponentialDisk::sample`
-draws disk positions from a stream independent of the halo count, so the ICs differ
-only by the recentre), same `dt`, `eps`, and 6 rotations. Live arm = the retained
-`s0_n120k` (80k live halo particles, dev profile, 28 min); rigid arm =
-`h2_rigid_120k` (0 halo particles + the analytic field, release profile, 4 m 11 s).
-Both read with `arm-strength --rmax 1.746` so the binning is literally identical.
+Same seed, same 40k-particle disk realization (`ExponentialDisk::sample` draws disk
+positions from a stream independent of the halo count, so the ICs differ only by the
+recentre), same `dt` = 0.02003, same `eps` = 0.02, same 2400 steps / 6 rotations,
+all read with `arm-strength --rmax 1.746` so the binning is literally identical:
 
-| at t = 48 (6 rotations) | live 80k halo | rigid halo |
-| --- | --- | --- |
-| mean σ_R, t=0 → t=48 | 0.1425 → 0.2334 (**+64%**) | 0.1426 → 0.1726 (**+21%**) |
-| σ_z, t=0 → t=48 | 0.0992 → 0.1132 (+14%) | 0.0992 → 0.1021 (+3%) |
-| Q at R = 1.38 / 1.53 | **3.17 / 3.19** | **1.94 / 1.99** |
-| A₂/floor at R = 0.22 | 12.8 | 2.2 |
-| Σ at R = 0.22 | 0.247 | 0.190 |
+| arm | dir under `M:/claud_projects/temp/` | halo | wall |
+| --- | --- | --- | --- |
+| live, baseline | `s0_n120k` | 80k live particles | 28 min (dev) |
+| live, 2× resolution | `h2_heavy_halo` | 160k live particles, **half the particle mass** | 54 min (release) |
+| rigid | `h2_rigid_120k` | 0 particles + analytic field | 4 m 11 s (release) |
 
-**What this settles.** The outer disk's climb to Q ≈ 3 is **not** an unavoidable
-consequence of growing arms. Remove the live halo and the same disk, growing the
-same arms, ends the run at Q ≈ 2 — inside the amplifying regime, with two thirds
-less radial heating. Mechanism (a) is the dominant term, and "more particles will
-not help" (S0's reading) was right only for the *halo* the live run had.
+**Read σ_R at fixed radius, not as a disk mean.** The live arms move mass inward
+(Σ at R = 0.073 ends at 0.4556 / 0.3822 against the rigid arm's 0.2191; innermost
+bin counts 3030 / 2542 vs 1457), so a particle-weighted mean over the whole disk
+mixes heating with radial migration into the hot bar region. H2's claim is about
+the *outer* disk, so the outer annuli are the number that matches the sentence:
 
-**What it does not settle — and why the production recommendation is NOT yet
-made.** A rigid halo removes halo shot noise and the halo's **dynamical response**
-in the same move, and the second is real physics: a live halo absorbs angular
-momentum from the bar, which is why live-halo bars grow stronger (Athanassoula
-2003). The inner rows above show exactly that — the live run built a much stronger,
-denser bar (A₂/floor 12.8 vs 2.2, Σ 0.247 vs 0.190, 2542 vs 1457 particles in the
-innermost bin). So this run cannot say whether the flat rigid Q came from removing
-the noise or from removing the response, and **"ship the spiral movies on a rigid
-halo" does not follow from it**.
+| σ_R growth, t = 0 → t = 48 | live 80k | live 160k | rigid |
+| --- | --- | --- | --- |
+| R = 1.237 (0.1081 at t=0) | 0.2033 (**+88%**) | 0.2021 (**+87%**) | 0.1481 (**+37%**) |
+| R = 1.382 (0.0902) | 0.1979 (**+119%**) | 0.1925 (**+113%**) | 0.1373 (**+52%**) |
+| R = 1.528 (0.0797) | 0.1803 (**+126%**) | 0.1908 (**+139%**) | 0.1203 (**+51%**) |
+| R = 1.673 (0.0661) | 0.1768 (**+168%**) | 0.1730 (**+162%**) | 0.1149 (**+74%**) |
+| disk-mean σ_R (for continuity) | 0.2334 (+64%) | 0.2388 (+68%) | 0.1726 (+21%) |
+| σ_z | 0.1132 (+14%) | 0.1130 (+14%) | 0.1021 (+3%) |
+| Q at R = 1.38 / 1.53 | 3.17 / 3.19 | 3.40 / 3.32 | 1.94 / 1.99 |
+| A₂/floor at R = 0.22 (the bar) | **12.8** | **11.1** | **2.2** |
+| Σ at R = 0.22 | 0.2472 | 0.2675 | 0.1896 |
 
-**The discriminating run (next).** The *same* live setup with a **heavier halo**:
-160k halo particles, unchanged 1.0 halo mass, unchanged 40k disk. That halves the
-halo particle mass — halving the relaxation heating — while keeping the halo's
-response intact. If σ_R growth falls toward the rigid arm's +21%, shot noise is
-confirmed and the lever is halo resolution (or a rigid halo, accepting the loss of
-bar–halo coupling). If it stays near +64%, the rigid arm's flat Q was the missing
-response rather than the missing noise, and the whole reading inverts. Costed at
-~5× the rigid arm through the same runner.
+**What this settles: halo resolution is not the lever.** Doubling the halo particle
+count — halving each halo particle's mass, which halves the two-body relaxation
+heating rate — changed the outer heating by **nothing**, at every radius, and not
+even consistently in the sign of the wobble (+88 → +87, +119 → +113, +126 → +139,
++168 → +162). If relaxation off the halo were carrying this, halving the perturber
+mass had to move it. It did not. So S0's original reading — *more particles will not
+help* — is **restored**, and this ledger's earlier "mostly numerical" verdict, which
+was written from the rigid arm alone, is **withdrawn**.
+
+**What this then implies about the rigid arm.** Rigid differs from live in exactly
+two ways: the halo's particle graininess, and the halo's dynamical *response*. The
+resolution ladder above rules the first one out as the driver (halving it does
+nothing, so removing it cannot do much either). The remaining difference is the
+response — and the bar row shows it plainly: both live arms build a strong bar
+(A₂/floor 12.8 and 11.1) and the rigid arm does not (2.2), which is textbook, since
+a live halo absorbs the bar's angular momentum and a rigid one cannot (Athanassoula
+2003). So the rigid arm's cool, Q ≈ 2 outer disk is most likely a disk that never
+grew the structure that heats it.
+
+**The production recommendation, unchanged and now better supported: do NOT switch
+the spiral presets to a rigid halo.** When the rigid arm looked like noise removal
+this was caution; now that the heating tracks the bar, a rigid halo is deleting
+physics, not noise. It stays what it was built to be — a controlled instrument for
+isolating halo effects, and a 6.7× cheaper runner for look-dev where the bar is not
+the subject.
+
+**Still open — the untested variable.** Every arm above ran **40k disk particles**.
+Shot noise *in the disk*, swing-amplified into transient spirals that then scatter
+stars, is a live candidate this experiment does not touch, and it is the classic
+mechanism for exactly this signature. The discriminating run is a **disk-N ladder**
+at fixed halo (e.g. 40k → 80k → 160k disk against the same 80k live halo); if outer
+σ_R growth falls with disk N, the heating is amplified particle noise and the lever
+is disk resolution, and if it is flat, the heating is the bar and arms doing real
+physics, which is then a modelling choice (bar strength) rather than a bug.
 
 **Caveats pinned.**
 
@@ -98,10 +122,16 @@ response rather than the missing noise, and the whole reading inverts. Costed at
   `ExponentialDisk::sample` puts the sampled disk's COM exactly at the origin,
   which is exactly where the rigid field is centred, so the disk starts on the
   field centre and only sloshes at O(R/√N) ≈ 0.25% at 40k — two orders below the
-  20%+ σ_R signal. The live arm is pinned by its 80k halo particles.
-- The two arms ran under different cargo profiles (dev opt-2 vs release). f64
-  without fast-math is bit-stable across opt levels, and the t = 0 rows agree to
-  four decimals (0.1425 vs 0.1426) across the whole readout, which is the evidence.
+  100%+ outer σ_R signal. The live arms are pinned by their halo particles.
+- Q at fixed radius is a **compound**, not a clean comparator: the rigid arm keeps
+  more outer mass (Σ at R = 1.382 is 0.0160 vs 0.0123 / 0.0119 live), so part of the
+  3.17 → 1.94 gap is the denominator, and κ is not identical either once a live halo
+  has been reshaped. σ_R at fixed radius carries the argument; Q is context.
+- The arms ran under different cargo profiles (the baseline under dev opt-2, the
+  other two under release). f64 without fast-math is bit-stable across opt levels,
+  and the t = 0 rows agree to four decimals (0.1425 vs 0.1426) across the whole
+  readout, which is the evidence. `eps`, `dt`, step count and snapshot cadence were
+  confirmed equal from the three run headers.
 - `run` is the FIXED-dt driver and never consults `ForceSolver::max_stable_dt`, so
   `RigidHalo`'s `2/ω_max` leapfrog bound does not protect either rigid path. It does
   not need to: v1 rigid is Plummer-only, whose central bound at these parameters is

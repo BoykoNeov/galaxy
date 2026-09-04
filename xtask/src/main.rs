@@ -87,6 +87,7 @@ use galaxy_solvers::sph::{
     HashGrid, HydroParams, SUPPORT,
 };
 use galaxy_solvers::BarnesHut;
+use galaxy_xtask::isolated_disk::{backend_from_flags, run_isolated_disk};
 use galaxy_xtask::simulate::simulate_snapshots;
 use galaxy_xtask::spec::{
     build_scenario, parse_scenario_toml, preset, Rig, Scenario, ScenarioSpec,
@@ -1816,7 +1817,7 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     const USAGE: &str = "usage: isolated-disk <out_dir> [--n-disk N] [--n-halo N] \
          [--disk-mass M] [--halo-mass M] [--halo-scale A] [--scale-length RD] [--q Q] \
          [--rotations R] [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S] \
-         [--gpu]";
+         [--gpu] [--rigid-halo]";
     let mut out: Option<PathBuf> = None;
     let (mut n_disk, mut n_halo) = (20_000_usize, 40_000_usize);
     // A near-maximal disk: the arms' energy source. The shipped presets' 0.15 is
@@ -1833,6 +1834,12 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     // is the f32 accuracy verdict (does it grow the same arms?), which only a whole
     // run measured by `arm-strength` can give.
     let mut use_gpu = false;
+    // H2 (docs/HURDLES.md): supply the halo's gravity as the rigid analytic field the
+    // halo particles sample, instead of sampling them. Requires `--n-halo 0`. The disk
+    // realization is untouched (its seed stream is independent of the halo count), so
+    // a rigid run and the retained live run differ ONLY in how the halo pulls — which
+    // is exactly what separates numerical heating from self-heating by the arms.
+    let mut rigid_halo = false;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1862,6 +1869,7 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
             "--eps" => num!("--eps", eps),
             "--seed" => num!("--seed", seed),
             "--gpu" => use_gpu = true,
+            "--rigid-halo" => rigid_halo = true,
             other if out.is_none() => out = Some(PathBuf::from(other)),
             other => return Err(format!("unexpected argument `{other}`\n{USAGE}").into()),
         }
@@ -1886,6 +1894,11 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     }
 
     let halo = Plummer::new(G, halo_mass, halo_scale);
+    // Resolve the force backend BEFORE sampling: `--rigid-halo --gpu` and
+    // `--rigid-halo` alongside live halo particles are both rejected here, so a
+    // misconfigured run costs nothing instead of an hour of wrong snapshots.
+    let backend = backend_from_flags(use_gpu, rigid_halo.then_some(halo), n_halo)
+        .map_err(|e| format!("{e}\n{USAGE}"))?;
     let r_max = 4.0 * scale_length;
     let disk = ExponentialDisk::new(disk_mass, scale_length, 0.1 * scale_length, r_max, halo)
         .with_toomre_q(q);
@@ -1907,19 +1920,21 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
          out            {}\n\
          particles      {n} total ({n_disk} disk + {n_halo} halo)\n\
          disk           M = {disk_mass}, R_d = {scale_length}, r_max = {r_max}, Q_0 = {q}\n\
-         halo           Plummer M = {halo_mass}, a = {halo_scale}  (disk/halo = {:.2})\n\
+         halo           {} Plummer M = {halo_mass}, a = {halo_scale}  (disk/halo = {:.2})\n\
          timing         {rotations} rotations at R = {r_ref} (v_c = {v_ref:.4}, \
              T_orb = {t_orbit:.4})\n\
                         dt = {dt:.5} ({steps_per_rotation} steps/rotation), \
              {n_steps} steps, snapshot every {snapshot_every}\n\
          softening      eps = {eps}\n",
         out.display(),
+        if rigid_halo {
+            "RIGID (0 particles, analytic field)"
+        } else {
+            "live"
+        },
         disk_mass / halo_mass,
     );
 
-    let mut solver = BarnesHut::new(G, eps, THETA);
-    let mut integ = galaxy_core::LeapfrogKdk::new();
-    let bg = galaxy_core::StaticBackground;
     let cfg = galaxy_sim::SimConfig {
         dt,
         n_steps,
@@ -1930,24 +1945,20 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         units: "nbody-G1".to_string(),
         sf: None,
     };
-    std::fs::create_dir_all(&out)?;
-    let mut sink = galaxy_sim::DirectorySink::new(&out)?;
     let t0 = std::time::Instant::now();
-    // S2 added `--gpu`: run the SAME `galaxy_sim::run` loop with the GPU LBVH force
-    // solver swapped in for Barnes-Hut. This is what makes the GPU backend's accuracy
-    // ANSWERABLE — an f32 force field can only be judged by whether it grows the same
-    // arms, which needs a whole run through `arm-strength`, not a one-shot force
-    // comparison. `GpuLbvhFused` shares its `FusedCore` build+traverse (the same f32
-    // WGSL) with the resident stepper `disk-scaling` times, so the accuracy verdict
-    // transfers to both; what does NOT transfer is the SPEED (this wrapper pays an
-    // upload + readback per force evaluation — residency is exactly what it lacks).
+    // The force backend lives in the lib (`galaxy_xtask::isolated_disk`) so the solver
+    // choice is unit-testable — the same extraction `simulate` made for the movie
+    // pipeline's gas-gated choice. All three arms run the SAME `galaxy_sim::run` loop:
+    //
+    //   * `--gpu` (S2) swaps the GPU LBVH force field in, which is what makes its f32
+    //     accuracy ANSWERABLE — an f32 force field is judged by whether it grows the
+    //     same arms, which needs a whole run through `arm-strength`, not a one-shot
+    //     force comparison.
+    //   * `--rigid-halo` (H2) adds the analytic halo on top of Barnes-Hut over a
+    //     disk-only particle set.
+    //
     // The shipped movie pipeline is untouched: it still hardcodes CPU for gas-free.
-    let summary = if use_gpu {
-        let mut gpu = galaxy_gpu::GpuLbvhFused::new(G, eps, THETA)?;
-        galaxy_sim::run(&mut state, &mut gpu, &mut integ, &bg, &cfg, &mut sink)?
-    } else {
-        galaxy_sim::run(&mut state, &mut solver, &mut integ, &bg, &cfg, &mut sink)?
-    };
+    let summary = run_isolated_disk(&mut state, &cfg, backend, &out)?;
     println!(
         "ran {} steps to t = {:.3} ({} snapshots) in {:.1} s\n\
          next: galaxy-xtask arm-strength {}",

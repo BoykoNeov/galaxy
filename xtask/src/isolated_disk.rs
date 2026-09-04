@@ -16,9 +16,12 @@
 
 use std::path::Path;
 
-use galaxy_core::State;
-use galaxy_ic::Plummer;
-use galaxy_sim::{RunSummary, SimConfig};
+use galaxy_core::{LeapfrogKdk, State, StaticBackground};
+use galaxy_ic::{Plummer, RigidHalo};
+use galaxy_sim::{run, DirectorySink, RunSummary, SimConfig};
+use galaxy_solvers::{BarnesHut, ExternalField};
+
+use crate::{G, THETA};
 
 /// Which force field the isolated-disk run integrates under.
 ///
@@ -50,8 +53,20 @@ pub fn backend_from_flags(
     rigid: Option<Plummer>,
     n_halo: usize,
 ) -> Result<DiskBackend, String> {
-    let _ = (gpu, rigid, n_halo);
-    todo!("backend_from_flags")
+    match (gpu, rigid) {
+        (true, Some(_)) => Err("--rigid-halo cannot run on the GPU: the LBVH solver \
+                                has no external-field hook, so the run would integrate \
+                                a bare disk with NO halo gravity at all"
+            .to_string()),
+        (_, Some(_)) if n_halo != 0 => Err(format!(
+            "--rigid-halo replaces the halo particles, so it needs --n-halo 0 \
+             (got {n_halo}); keeping both counts the halo mass twice — once as \
+             particles, once as the field"
+        )),
+        (_, Some(h)) => Ok(DiskBackend::Rigid(h)),
+        (true, None) => Ok(DiskBackend::Gpu),
+        (false, None) => Ok(DiskBackend::Cpu),
+    }
 }
 
 /// Integrate `state` under `backend` for `cfg`, writing snapshots into `out`.
@@ -65,6 +80,36 @@ pub fn run_isolated_disk(
     backend: DiskBackend,
     out: &Path,
 ) -> Result<RunSummary, Box<dyn std::error::Error>> {
-    let _ = (state, cfg, backend, out);
-    todo!("run_isolated_disk")
+    std::fs::create_dir_all(out)?;
+    let mut integ = LeapfrogKdk::new();
+    let bg = StaticBackground;
+    let mut sink = DirectorySink::new(out)?;
+    let eps = cfg.softening;
+    match backend {
+        DiskBackend::Cpu => {
+            let mut solver = BarnesHut::new(G, eps, THETA);
+            Ok(run(state, &mut solver, &mut integ, &bg, cfg, &mut sink)?)
+        }
+        // S2's accuracy probe: the SAME `run` loop with the GPU LBVH force field
+        // swapped in. It pays an upload + readback per force evaluation — residency
+        // is exactly what this wrapper lacks — so it answers "does f32 grow the same
+        // arms?", never "is the GPU faster?".
+        DiskBackend::Gpu => {
+            let mut gpu = galaxy_gpu::GpuLbvhFused::new(G, eps, THETA)?;
+            Ok(run(state, &mut gpu, &mut integ, &bg, cfg, &mut sink)?)
+        }
+        // H2's arm: self-gravity of the live (disk-only) particles plus the halo as a
+        // rigid analytic field. NOTE that `run` is the FIXED-dt driver — it never
+        // consults `ForceSolver::max_stable_dt`, so `RigidHalo`'s `2/ω_max` bound does
+        // not protect this path. It does not need to: a Plummer field is finite at its
+        // centre, and at the S0 parameters (G = M = a = 1) the central bound is
+        // `2/√(4πGρ(0)/3)` = 2.0 against a `dt` of 0.02. `dt` safety here rests where
+        // it always has for this runner — S0's 16× refinement convergence study. A
+        // cuspy rigid halo would be a different story (`ρ → ∞` ⇒ a bound of zero),
+        // which is why this backend takes a `Plummer` and not a `SphericalHalo`.
+        DiskBackend::Rigid(halo) => {
+            let mut solver = ExternalField::new(BarnesHut::new(G, eps, THETA), RigidHalo(halo));
+            Ok(run(state, &mut solver, &mut integ, &bg, cfg, &mut sink)?)
+        }
+    }
 }

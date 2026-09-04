@@ -186,6 +186,18 @@ pub struct DiskGalaxySpec<H> {
 pub struct PlummerSpec {
     pub mass: f64,
     pub scale: f64,
+    /// Supply this halo as a **rigid analytic field** instead of sampling it
+    /// (`docs/HURDLES.md` H2): the model still sets the rotation curve, but no halo
+    /// particles exist and the disk feels the smooth `−G M(<r)/r²` its circular
+    /// velocity was built on. Removes halo shot noise and two-body relaxation from
+    /// the disk, and costs 2/3 fewer particles for the same disk.
+    ///
+    /// `disk-plummer-single` only in v1 (a rigid halo on a *pair* kind would need
+    /// two moving field centres, which `ExternalPotential` does not express), and it
+    /// requires `counts.halo = 0` — keeping both would count the halo mass twice.
+    /// Default `false` ⇒ every existing scenario is untouched.
+    #[serde(default)]
+    pub rigid: bool,
 }
 
 /// An exponentially-truncated NFW halo
@@ -223,6 +235,15 @@ pub struct GasSpec {
     /// contraction/heating), only real shocks light up.
     #[serde(default)]
     pub gamma: Option<f64>,
+    /// Balsara (1995) shear switch on the Monaghan artificial viscosity
+    /// (`docs/HURDLES.md` H4). Plain Monaghan viscosity reads pure SHEAR as approach,
+    /// so in a differentially-rotating gas disk it drives inward angular-momentum
+    /// transport and heating that are not physics. The switch multiplies `Π_ij` by
+    /// `½(f_i+f_j)` with `f = |∇·v|/(|∇·v|+|∇×v|+1e-4 c/h)`, leaving genuine
+    /// compression untouched. Default `false` ⇒ bit-identical to every run before it.
+    /// CPU-only — the GPU SPH kernels reject it loud rather than run silently without.
+    #[serde(default)]
+    pub balsara: bool,
     /// Positive internal-energy floor `u_min` for the adiabatic thermal integrator
     /// (`u ← max(u, u_min)` after each half-kick), guarding a rarefaction
     /// undershoot into negative `u`/NaN `c_s` on a strong merger. `None` = 0.0
@@ -269,6 +290,10 @@ impl DiskCounts {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SingleDiskCounts {
+    /// Live halo particles. Defaults to 0 so a rigid-halo scenario can omit the key
+    /// entirely; a LIVE scenario that forgets it still fails loud through
+    /// `validate_counts`, which requires a positive count.
+    #[serde(default)]
     pub halo: usize,
     pub disk: usize,
 }
@@ -1540,6 +1565,19 @@ pub struct Scenario {
     /// gas-free scenario ignores it. Mutually exclusive with `adaptive` (rejected at
     /// parse if both are set).
     pub individual: Option<IndividualSpec>,
+    /// The halo to supply as a **rigid analytic external field** (`docs/HURDLES.md`
+    /// H2), or `None` for the live-particle halo every pre-H2 scenario has. `Some`
+    /// implies the IC carries zero halo particles: `simulate_snapshots` wraps the
+    /// gravity solver in `ExternalField::new(solver, RigidHalo(halo))`, so the disk
+    /// feels exactly the `G M(<r)/r²` its rotation curve was built on — without the
+    /// shot noise of sampling it. Gas-free by construction (v1 allows it only on
+    /// `disk-plummer-single`, which rejects `[model.gas]`).
+    pub rigid_halo: Option<Plummer>,
+    /// Balsara shear switch on the SPH artificial viscosity (`[model.gas].balsara`,
+    /// `docs/HURDLES.md` H4), `false` = the plain Monaghan viscosity every run before
+    /// it used (bit-identical). Threaded into `HydroParams.balsara`; CPU-only, so the
+    /// GPU backends reject it loud.
+    pub balsara: bool,
     /// Star-formation recipe (`[physics.star_formation]`, natal-ember-forge), `None`
     /// = off (byte-identical). The runtime form of [`StarFormationSpec`]: threaded
     /// into the CPU stepping config's `sf` field by `simulate_snapshots`, so dense
@@ -1732,6 +1770,12 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
         }
     };
 
+    // The rigid halo ([model.galaxy].halo.rigid, H2) and the Balsara switch
+    // ([model.gas].balsara, H4). Both are model facts, resolved once here so the
+    // runtime bundle carries them and the pipeline never re-reads the spec.
+    let rigid_halo: Option<Plummer> = None;
+    let balsara = false;
+
     // Adiabatic gas EOS ([model.gas].gamma, H5-C): only a `disk-plummer` with a
     // `[model.gas]` table can be adiabatic; every other model is isothermal/gas-free.
     let (gamma, u_floor) = match &spec.model {
@@ -1898,6 +1942,8 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
                 efficiency: sf.efficiency,
                 seed: sf.seed,
             }),
+        rigid_halo,
+        balsara,
         info,
     }
 }

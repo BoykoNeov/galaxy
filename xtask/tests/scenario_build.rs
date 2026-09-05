@@ -232,6 +232,45 @@ fn gasrich_declares_the_splat_cap() {
     );
 }
 
+// --- the movie-grade exposure knob (docs/plans/braided-frame-relay.md, H12) ------
+
+#[test]
+fn exposure_parses_and_maps() {
+    // Absent ⇒ None: every existing preset keeps the pipeline's 1.0 grade.
+    let spec = parse_preset("disk");
+    assert_eq!(spec.look.exposure, None);
+
+    // Declared ⇒ parsed and mapped verbatim into the runtime Scenario.
+    let toml = preset("disk")
+        .expect("preset exists")
+        .replace("splat_size = 0.12", "splat_size = 0.12
+exposure = 0.03");
+    let mut spec = parse_scenario_toml(&toml).expect("exposure must parse");
+    assert_eq!(spec.look.exposure, Some(0.03));
+    shrink_quick(&mut spec, TINY);
+    let s = build_scenario(&spec, true);
+    assert_eq!(s.exposure, Some(0.03));
+}
+
+#[test]
+fn invalid_exposure_rejected() {
+    // A declared exposure must be finite and positive: 0 is a black movie,
+    // negatives invert the image, NaN/inf poison the tone curve.
+    for bad in ["0.0", "-1.0", "nan", "inf"] {
+        let toml = preset("disk").expect("preset exists").replace(
+            "splat_size = 0.12",
+            &format!("splat_size = 0.12
+exposure = {bad}"),
+        );
+        let err = parse_scenario_toml(&toml)
+            .expect_err(&format!("exposure = {bad} must be rejected"));
+        assert!(
+            err.to_string().contains("exposure"),
+            "the error must name the knob, got: {err}"
+        );
+    }
+}
+
 // --- the zoo's one new physics door: orientations through the front-end --------
 
 #[test]

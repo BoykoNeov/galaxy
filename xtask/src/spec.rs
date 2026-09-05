@@ -482,6 +482,15 @@ pub struct LookSpec {
     /// resolution-literal: FULL 1080p wants ~3× the QUICK 360p value.
     #[serde(default)]
     pub max_splat_px: Option<f32>,
+    /// Optional linear exposure multiplier for the movie grade
+    /// (braided-frame-relay, H12): the ONE knob that scales the whole frame's
+    /// brightness before the tone curve. Scaling the palette is NOT the same
+    /// thing — the star-formation compression proxy and the age tint lerp
+    /// toward absolute colors, so a dimmed palette turns young stars into the
+    /// brightest thing in the frame. Absent = 1.0 = bit-identical to the
+    /// pre-knob grade. Must be finite and positive.
+    #[serde(default)]
+    pub exposure: Option<f32>,
     /// Percentile radius the camera frames on (0, 1].
     pub frame_percentile: f32,
     /// Per-progenitor base colors — length must equal the model's progenitor
@@ -1552,6 +1561,9 @@ pub struct Scenario {
     /// the runtime form of [`LookSpec::max_splat_px`], mapped verbatim into
     /// `RenderConfig.max_splat_px` by the movie pipeline.
     pub max_splat_px: Option<f32>,
+    /// Movie-grade exposure multiplier (`[look] exposure`), `None` = the
+    /// pipeline default (1.0) — the runtime form of [`LookSpec::exposure`].
+    pub exposure: Option<f32>,
     pub rig: Rig,
     /// Per-progenitor `(inner, outer)` ramp for `--color initial-radius` (M6e).
     pub ramp: Vec<([f32; 3], [f32; 3])>,
@@ -1897,6 +1909,7 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
         height,
         frame_percentile: spec.look.frame_percentile,
         max_splat_px: spec.look.max_splat_px,
+        exposure: spec.look.exposure.map(|_| todo!("[look] exposure")),
         rig: match &spec.rig {
             RigSpec::Static => Rig::Static,
             RigSpec::OrbitTilt {
@@ -2268,6 +2281,7 @@ mod tests {
             look: LookSpec {
                 splat_size: 0.12,
                 max_splat_px: None,
+                exposure: None,
                 frame_percentile: 0.98,
                 palette: vec![HALO1, DISK1, HALO2, DISK2],
                 ramps: disk_family_ramps(),
@@ -2328,6 +2342,7 @@ mod tests {
             look: LookSpec {
                 splat_size: 0.6,
                 max_splat_px: None,
+                exposure: None,
                 frame_percentile: 0.97,
                 palette: vec![[1.0, 0.55, 0.3], [0.35, 0.6, 1.0]],
                 ramps: vec![
@@ -2427,6 +2442,7 @@ mod tests {
             look: LookSpec {
                 splat_size: 0.15,
                 max_splat_px: None,
+                exposure: None,
                 frame_percentile: 0.7,
                 palette: vec![HALO1, DISK1, HALO2, DISK2],
                 ramps: disk_family_ramps(),

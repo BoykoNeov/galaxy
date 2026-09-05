@@ -28,10 +28,13 @@ has run and is written down here, but it did not close the question), **OPEN**,
   paths compute with the same expression; the prune is a valid lower bound) on
   uniform, 1000:1 clustered, fully-tied lattice and coincident clouds plus a
   proptest sweep. Measured 146× at N = 40k, k = 32 on 4 cores (53 ms vs 7.65 s).
-- **Still to do.** Re-run `galaxy-xtask disk-scaling --render-probe` at 120k on
-  the production box and record the new prep-per-snapshot number in the S2
-  table. Expectation: prep drops from ~3 h to well under a minute for the run,
-  making the 120k–200k spiral movie sim-bound.
+- **Re-measured 2026-09-05** (`disk-scaling --rungs 120000 --render-probe`,
+  release, production box): prep is **0.1 s/snapshot — 7 s for the 61-snapshot
+  run**, against 176 s/snapshot (2 h 59 m) before. On the retained S0 120k
+  snapshots the whole movie-pipeline `prepare` pass took 4.0 s for 25 snapshots.
+  The S2 table is updated; H1 is closed. What the same measurement then
+  exposed is the *next* ceiling — the serial CPU grade of each frame — recorded
+  in `plans/braided-frame-relay.md` and fixed there.
 
 ## H2 — The outer disk heats out of the amplifying regime — MEASURED; it is the halo's RESPONSE, not its graininess
 
@@ -245,13 +248,46 @@ physics, which is then a modelling choice (bar strength) rather than a bug.
   per-step. A tree-walked potential (the BH tree already exists) is the fix;
   it must use the softened kernel to stay consistent with the force.
 
-## H10 — Concurrent wgpu adapter requests race in the render tests — OPEN
+## H10 — Concurrent wgpu adapter requests race in the render tests — RESOLVED
 
 - **Evidence.** S2 addendum: `Renderer::new()` requests its own adapter per
   call while `galaxy-gpu` shares one via `OnceLock`; a random render test fails
   each run. Workaround `-p galaxy-render --test-threads=1`. Fix: share the
   device. Engineering, not physics — listed because it masquerades as a
   regression.
+- **Done (2026-09-05, `plans/braided-frame-relay.md`).** `render/src/context.rs`
+  holds one `OnceLock` device per process (same pattern as `gpu/src/context.rs`,
+  kept separate because the render device needs `FLOAT32_BLENDABLE`); gated by
+  "two `Renderer::new()` create exactly one device". `cargo test -p
+  galaxy-render` in default parallel mode: 4/4 runs clean. The
+  `--test-threads=1` workaround is no longer needed; `gate.ps1` runs the crate
+  like any other.
+
+## H12 — The 120k spiral does not read as a spiral in the render — MEASURED
+
+- **Evidence.** `plans/braided-frame-relay.md`: the shipped `spiral` preset
+  rendered at FULL from S0's retained 120k snapshots shows a saturated white
+  core inside a cloud of halo dots, at every snapshot. S0's own measurement
+  (A₂ at 3.6–13× the shot-noise floor, R = 0.07–1.24) stands; a face-on
+  histogram of the disk particles divided by its azimuthal mean shows the
+  bar and a faint, patchy trailing S at t = 48.
+- **Mechanism.** Three things, separable by A/B: (1) 80k dark-halo splats
+  over 40k disk splats — the halo hides the subject; (2) additive core
+  saturation (peak pixel 244 at exposure 1) that the σ = 32 px local tone
+  cannot fix and whose surround scale flattens ~100 px arm features; (3) a
+  10–40 % surface-density modulation carried by ~4 px-spaced particles drawn
+  as 2 px dots — shot noise to the eye until splats overlap into a field.
+  The physics is not in question; the *rendering of a stars-only 40k disk*
+  cannot show more than a bar with faint flocculent arms.
+- **Done (2026-09-05).** Baked into `spiral.toml`: halo palette black,
+  `[look] exposure = 0.03` (new knob — a palette scale is not an exposure,
+  the SF proxy lerps toward an absolute colour), local tone removed, 3 px
+  splat cap. A resolved disk around a bright bar; the arms remain faint.
+- **What decides it.** Look knobs give a bar plus faint arms (that is P4,
+  done). Sharp arms need
+  dissipative gas and star formation — S3 in `unfurling-argent-arms.md` — or a
+  disk-N ladder (N1b in `anchored-argent-keel.md`). Do not tune knobs past
+  what the residual map shows is there.
 
 ## H11 — Cosmology / PM / TreePM (the 10⁸ door) — PARKED
 

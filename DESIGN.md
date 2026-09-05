@@ -2121,6 +2121,36 @@ late-time positions — N-body is chaotic).
   - Structure: `gate.sh` (`--no-gpu`), `docs/plans/README.md`, `docs/HURDLES.md`,
     the Navigation block above.
 
+- **Braided frame relay (landed, plan `docs/plans/braided-frame-relay.md`).**
+  Re-measuring the 120k `spiral` FULL movie after H1 found the pipeline
+  grade-bound, not prep-bound: prep 0.1 s/snapshot (was 176 s), GPU render
+  10 ms/frame, but the serial EXR-write → bloom → local-tone → 16-bit-PNG tail
+  3.56 s/frame on one core (193 frames in 11.5 min; `regrade` alone 1.55
+  s/frame). Landed, TDD:
+  - `xtask::frame_sink::FrameSink` — a bounded worker pool (cores − 1 workers,
+    2× queue bound for memory) that `run_movie` and `regrade` hand each frame
+    to; output byte-identical to the serial loop (checked end to end on 9
+    rendered frames and 3 regrades). 9-frame FULL look-dev: 12.6 s → 1.2 s.
+  - `galaxy_grade::grade_pixels` / `grade_to_png` — grade from the read-back
+    `HdrImage`, no EXR round trip; gated byte-identical PNG to `grade_file`,
+    which now delegates to it. The EXR layer is still written (regrade stays
+    possible); note the `exr` crate lays chunks out in completion order, so
+    EXR *files* are not byte-stable across runs even though their pixels are.
+  - H10: `galaxy-render` shares one wgpu device per process
+    (`render/src/context.rs`, the `galaxy-gpu` `OnceLock` pattern); the render
+    suite runs in parallel again, 4/4 clean.
+  - `[look] exposure` — the movie-grade exposure knob (absent = 1.0,
+    bit-identical). A palette scale is not an exposure: the SF compression
+    proxy lerps toward an absolute blue-white, so dimming the palette makes
+    compressed regions the brightest thing in the frame.
+  - The FULL spiral look did not show the arms S0 measured (H12): halo dots,
+    core saturation, and 2 px dots on a 10–40 % modulation. Baked into
+    `spiral.toml`: halo black, exposure 0.03, local tone off, 3 px cap — a
+    resolved disk around a bright bar; the arms stay faint because they are
+    (the residual map agrees). 193 frames: 686.8 s → 57 s. Look-dev A/Bs
+    retained under `M:\claud_projects\temp\perf_2026-09-05\`; what was baked
+    is in the `spiral.toml` header. The follow-up plan (P1–P6) is in the plan doc.
+
 ## Validation strategy
 
 - Analytic: Kepler 2-body (period, eccentricity).

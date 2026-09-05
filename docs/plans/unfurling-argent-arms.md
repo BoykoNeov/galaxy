@@ -453,6 +453,14 @@ Everything below is **contingent on S0**, and S0's result may reorder it.
   | 60000 | 26.9 s | 27m18s | 6 ms/frame → 3s | 8m29s |
   | 120000 | 176.2 s | **2h59m** | 6 ms/frame → 3s | 27m33s |
 
+  > **Re-measured 2026-09-05, after the kd-tree kNN landed (`../HURDLES.md` H1):
+  > prep at 120k is 0.1 s/snapshot — 7 s for the 61-snapshot run, ~1700× less
+  > than the 176 s/snapshot above.** The 120k movie is now sim-bound, as H1
+  > predicted; the table above is kept as the record of what the measurement
+  > found. The render column was also wrong in a way the probe could not see:
+  > the *graded* frame costs ~1.5 s of serial CPU (bloom + local tone + 16-bit
+  > PNG), not the 6 ms of GPU splatting — `plans/parallel-frame-sink.md`.
+
   Frame preparation grows as **N^2.6–2.7** — *worse* than the O(N²) its algorithm
   predicts, so extrapolation is a floor, not an estimate. At 200k the floor is
   **≥8h17m** for 61 snapshots and the measured rate gives **~11h55m**, against a

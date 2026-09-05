@@ -42,13 +42,31 @@
 # showpiece is the 120k FULL run, where S0 measured continuous detections at 3.6-13x
 # the floor across R = 0.07-1.24.
 #
-# LOOK KNOBS ARE PROVISIONAL. palette/ramps/rig/frame_percentile/splat_size are S4's
-# job (the hero render); they are set here only so the pipeline runs end-to-end. In
-# particular `frame_percentile` has to reach past the halo: two thirds of the particles
-# are a Plummer sphere with an unbounded tail while the disk stops at r_max = 2.0, so a
-# percentile tuned on an encounter would frame a small bright disk in a large empty
-# field. 0.85 is the fraction that lands the frame near r ~ 2.2 (the whole disk plus a
-# little halo), checked against a QUICK render — not a physics number.
+# THE LOOK (baked 2026-09-05, docs/plans/braided-frame-relay.md, HURDLES H12). The
+# first FULL render of this preset from S0's retained 120k snapshots was a saturated
+# white core inside a cloud of dark-halo dots, at every snapshot — none of the
+# structure S0 measured was visible. Three A/Bs, all retained under
+# M:\claud_projects\temp\perf_2026-09-05\lookdev\ (fullA_cap3 = this look at
+# exposure 1, rg_e003_aces = this look), each fixing one cause:
+#   * palette[0] = black: dark matter does not shine. 80k halo dots over a 40k
+#     disk hid the subject; the encounter presets' "dim halo" convention is for
+#     scenes where the halo's SHAPE is part of the story. (The framing envelope
+#     is unchanged — frame_percentile counts particles, not brightness.)
+#   * exposure = 0.03 (a `[look]` knob, not a palette scale — the SF compression
+#     proxy lerps toward an absolute blue-white, so a dimmed palette would make
+#     compressed regions the brightest thing in the frame). Peak pixel was 244 at
+#     exposure 1; the bar is a resolved bright bar at 0.03, not a white sheet.
+#   * [look.local_tone] REMOVED: the sigma = 32 px surround flattens exactly the
+#     ~100 px surface-density features an arm is, and cannot recover a core that
+#     is 244x over white anyway. Exposure does that job here.
+#   * max_splat_px = 3.0: the 2 px cap drew every particle as a separate dot, and
+#     a 10-40% arm modulation on ~4 px-spaced dots reads as shot noise; 3 px
+#     splats overlap into a field. (Resolution-LITERAL: this is a 720p value.)
+# WHAT THIS SHOWS, HONESTLY: a strong bar with faint, patchy trailing arms — the
+# face-on residual map of the disk particles (hist/resid_2400.png in the same temp
+# dir) shows the same thing, so the render is now faithful to the data. Sharp arms
+# are S3's job (gas + star formation), not a look knob. The rest of the look
+# (palette hue, ramps, rig) is unchanged and still S4's to revisit.
 
 name = "spiral"
 seed = 0x00C0_FFEE # S0's seed — the realization every number above was measured on
@@ -88,22 +106,12 @@ eps = 0.02
 
 [look]
 splat_size = 0.12
-max_splat_px = 2.0
+max_splat_px = 3.0     # see header: 3 px splats overlap into a field
+exposure = 0.03        # see header: the bar is a bar, not a white sheet
 frame_percentile = 0.85 # reaches past the halo to hold the whole disk (see header)
-# Two progenitors, not four: halo (dark, dim) and disk (luminous).
-palette = [[0.05, 0.035, 0.025], [1.0, 0.72, 0.45]]
+# Two progenitors, not four: halo (black — hidden) and disk (luminous).
+palette = [[0.0, 0.0, 0.0], [1.0, 0.72, 0.45]] # halo BLACK (dark matter does not shine)
 sf_progenitors = [1] # only the disk is luminous
-
-# Local (spatially-adaptive) tone compression, the shipped white-blob cure. A single
-# galaxy packs its whole disk mass inside R < 0.5 of a frame ~2.2 across, so the core
-# saturates into a flat white sheet that no exposure or levels move can recover. The
-# QUICK confirm-render A/B (M:\claud_projects\temp\s1_spiral_quick, `frames` vs
-# `rg_local2` = `regrade --local 2`, which the baked knob reproduces byte-identically)
-# is unambiguous: the wash becomes a black field of resolved stars. Provisional like
-# the rest of the look — S4 re-tunes at 1080p, where `radius` (32 px default) is
-# resolution-LITERAL and wants ~3x.
-[look.local_tone]
-strength = 2.0
 
 [[look.ramps]]
 inner = [0.05, 0.035, 0.025]

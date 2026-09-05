@@ -1178,6 +1178,15 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
             ));
         }
     }
+    // Movie-grade exposure (braided-frame-relay): declared ⇒ finite and
+    // positive (0 is a black movie, negative inverts, nan/inf poison the curve).
+    if let Some(e) = s.look.exposure {
+        if !(e.is_finite() && e > 0.0) {
+            return Err(format!(
+                "look exposure must be positive and finite, got {e}"
+            ));
+        }
+    }
     if s.look.palette.len() != n_prog as usize {
         return Err(format!(
             "look palette has {} colors but the model has {n_prog} progenitors",
@@ -1909,7 +1918,7 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
         height,
         frame_percentile: spec.look.frame_percentile,
         max_splat_px: spec.look.max_splat_px,
-        exposure: spec.look.exposure.map(|_| todo!("[look] exposure")),
+        exposure: spec.look.exposure,
         rig: match &spec.rig {
             RigSpec::Static => Rig::Static,
             RigSpec::OrbitTilt {
@@ -3087,8 +3096,8 @@ seed = 1
             (
                 edit(
                     spiral,
-                    "palette = [[0.05, 0.035, 0.025], [1.0, 0.72, 0.45]]",
-                    "palette = [[0.05, 0.035, 0.025], [1.0, 0.72, 0.45], [0.3, 0.5, 1.0]]",
+                    "palette = [[0.0, 0.0, 0.0], [1.0, 0.72, 0.45]]",
+                    "palette = [[0.0, 0.0, 0.0], [1.0, 0.72, 0.45], [0.3, 0.5, 1.0]]",
                 ),
                 "palette",
                 "palette length != 2 progenitors",

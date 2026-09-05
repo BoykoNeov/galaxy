@@ -3411,7 +3411,9 @@ fn run_movie(
         }
     };
     let gcfg = GradeConfig {
-        exposure: EXPOSURE,
+        // `[look] exposure` (braided-frame-relay): the one whole-frame
+        // brightness knob; absent = the pipeline's 1.0, bit-identical.
+        exposure: s.exposure.unwrap_or(EXPOSURE),
         tonemap: TONEMAP,
         bloom: Some(BloomConfig {
             strength: BLOOM_STRENGTH,

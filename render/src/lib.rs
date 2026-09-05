@@ -14,6 +14,7 @@
 //! of a movie — adapter/device init is not paid per frame.
 
 pub mod camera;
+mod context;
 pub mod exr_io;
 pub mod render;
 pub mod rig;

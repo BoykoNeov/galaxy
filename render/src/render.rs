@@ -877,34 +877,9 @@ impl Renderer {
     }
 
     async fn new_async() -> Result<Self, RenderError> {
-        let instance = wgpu::Instance::default();
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None, // headless
-                force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|_| RenderError::NoAdapter)?;
-
-        if !adapter
-            .features()
-            .contains(wgpu::Features::FLOAT32_BLENDABLE)
-        {
-            return Err(RenderError::MissingFeature("FLOAT32_BLENDABLE".to_string()));
-        }
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label: Some("galaxy-render-device"),
-                required_features: wgpu::Features::FLOAT32_BLENDABLE,
-                required_limits: wgpu::Limits::default(),
-                memory_hints: wgpu::MemoryHints::default(),
-                experimental_features: wgpu::ExperimentalFeatures::disabled(),
-                trace: wgpu::Trace::Off,
-            })
-            .await
-            .map_err(|e| RenderError::Device(e.to_string()))?;
+        // One device per process (HURDLES H10): the adapter probe + feature
+        // check live in `context.rs`; every Renderer shares that device.
+        let crate::context::RenderContext { device, queue } = crate::context::render_context()?;
 
         let quad_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("splat-quad"),

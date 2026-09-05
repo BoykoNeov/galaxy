@@ -239,6 +239,34 @@ fn out_quantize(slot: &mut u16, srgb: f32) {
     *slot = (srgb.clamp(0.0, 1.0) * u16::MAX as f32 + 0.5) as u16;
 }
 
+/// Grade an in-memory linear-HDR frame (row-major RGB, `width × height`) to the
+/// encoded bytes of a 16-bit sRGB PNG — the same pipeline as [`grade_file`]
+/// (bloom → local tone → exposure/tone-curve/quantize) without the EXR round
+/// trip, for callers that already hold the rendered pixels (the movie
+/// pipeline's parallel frame sink). Byte-identical to [`grade_file`] on the
+/// same frame. `Config` error if `pixels.len() != width * height`.
+pub fn grade_pixels(
+    pixels: &[[f32; 3]],
+    width: usize,
+    height: usize,
+    cfg: &GradeConfig,
+) -> Result<Vec<u8>, GradeError> {
+    let _ = (pixels, width, height, cfg);
+    todo!("grade_pixels")
+}
+
+/// [`grade_pixels`] written to `png_path`.
+pub fn grade_to_png<Q: AsRef<Path>>(
+    pixels: &[[f32; 3]],
+    width: usize,
+    height: usize,
+    cfg: &GradeConfig,
+    png_path: Q,
+) -> Result<(), GradeError> {
+    let _ = (pixels, width, height, cfg, png_path);
+    todo!("grade_to_png")
+}
+
 /// Grade a linear-HDR OpenEXR file into a 16-bit sRGB PNG under `cfg`.
 pub fn grade_file<P: AsRef<Path>, Q: AsRef<Path>>(
     exr_path: P,

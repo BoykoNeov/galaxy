@@ -2,6 +2,7 @@
 //! → grade → ffmpeg). The binary is the glue; this lib holds the pure, testable bits.
 
 pub mod cfl_guard;
+pub mod frame_sink;
 pub mod isolated_disk;
 pub mod simulate;
 pub mod spec;

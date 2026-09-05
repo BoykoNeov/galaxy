@@ -16,8 +16,6 @@ mod local;
 pub use bloom::{bloom, BloomConfig};
 pub use local::{apply_local_tonemap, local_gain, LocalToneConfig};
 
-use std::fs::File;
-use std::io::BufWriter;
 use std::path::Path;
 
 // Targeted import (NOT the prelude glob, which shadows `std::Result`).
@@ -251,8 +249,55 @@ pub fn grade_pixels(
     height: usize,
     cfg: &GradeConfig,
 ) -> Result<Vec<u8>, GradeError> {
-    let _ = (pixels, width, height, cfg);
-    todo!("grade_pixels")
+    cfg.validate()?;
+    if pixels.len() != width * height {
+        return Err(GradeError::Config(format!(
+            "pixel buffer holds {} pixels, expected {width}x{height} = {}",
+            pixels.len(),
+            width * height
+        )));
+    }
+    let mut px: Vec<[f32; 3]> = pixels.to_vec();
+
+    // Bloom is an image-space op in LINEAR space — it must run over the whole
+    // frame before the per-pixel exposure/tone-curve/quantize path.
+    if let Some(bloom_cfg) = &cfg.bloom {
+        px = bloom(&px, width, height, bloom_cfg);
+    }
+
+    // Local (spatially-adaptive) tone compression is likewise an image-space op:
+    // it needs the surround, which the per-pixel path cannot see. It runs after
+    // bloom (so it adapts to the final linear image) and before the per-pixel
+    // exposure/tone-curve path — the gain is applied to the pre-exposure RGB and
+    // the surround is computed on the exposed luminance (see `apply_local_tonemap`).
+    if let Some(local_cfg) = &cfg.local {
+        px = apply_local_tonemap(&px, width, height, cfg.exposure, local_cfg);
+    }
+
+    // Tonemap each pixel to a 16-bit sRGB triple, packed big-endian for PNG.
+    let mut bytes = Vec::with_capacity(width * height * 6);
+    for p in &px {
+        for sample in tonemap(*p, cfg) {
+            bytes.extend_from_slice(&sample.to_be_bytes());
+        }
+    }
+
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        let mut png_writer = encoder
+            .write_header()
+            .map_err(|e| GradeError::Png(e.to_string()))?;
+        png_writer
+            .write_image_data(&bytes)
+            .map_err(|e| GradeError::Png(e.to_string()))?;
+        png_writer
+            .finish()
+            .map_err(|e| GradeError::Png(e.to_string()))?;
+    }
+    Ok(out)
 }
 
 /// [`grade_pixels`] written to `png_path`.
@@ -263,8 +308,9 @@ pub fn grade_to_png<Q: AsRef<Path>>(
     cfg: &GradeConfig,
     png_path: Q,
 ) -> Result<(), GradeError> {
-    let _ = (pixels, width, height, cfg, png_path);
-    todo!("grade_to_png")
+    let bytes = grade_pixels(pixels, width, height, cfg)?;
+    std::fs::write(png_path, bytes)?;
+    Ok(())
 }
 
 /// Grade a linear-HDR OpenEXR file into a 16-bit sRGB PNG under `cfg`.
@@ -295,43 +341,6 @@ pub fn grade_file<P: AsRef<Path>, Q: AsRef<Path>>(
         },
     )
     .map_err(|e| GradeError::Exr(e.to_string()))?;
-    let mut rgb = image.layer_data.channel_data.pixels;
-
-    // Bloom is an image-space op in LINEAR space — it must run over the whole
-    // frame before the per-pixel exposure/tone-curve/quantize path.
-    if let Some(bloom_cfg) = &cfg.bloom {
-        rgb.px = bloom(&rgb.px, rgb.w, rgb.h, bloom_cfg);
-    }
-
-    // Local (spatially-adaptive) tone compression is likewise an image-space op:
-    // it needs the surround, which the per-pixel path cannot see. It runs after
-    // bloom (so it adapts to the final linear image) and before the per-pixel
-    // exposure/tone-curve path — the gain is applied to the pre-exposure RGB and
-    // the surround is computed on the exposed luminance (see `apply_local_tonemap`).
-    if let Some(local_cfg) = &cfg.local {
-        rgb.px = apply_local_tonemap(&rgb.px, rgb.w, rgb.h, cfg.exposure, local_cfg);
-    }
-
-    // Tonemap each pixel to a 16-bit sRGB triple, packed big-endian for PNG.
-    let mut bytes = Vec::with_capacity(rgb.w * rgb.h * 6);
-    for p in &rgb.px {
-        for sample in tonemap(*p, cfg) {
-            bytes.extend_from_slice(&sample.to_be_bytes());
-        }
-    }
-
-    let writer = BufWriter::new(File::create(png_path)?);
-    let mut encoder = png::Encoder::new(writer, rgb.w as u32, rgb.h as u32);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Sixteen);
-    let mut png_writer = encoder
-        .write_header()
-        .map_err(|e| GradeError::Png(e.to_string()))?;
-    png_writer
-        .write_image_data(&bytes)
-        .map_err(|e| GradeError::Png(e.to_string()))?;
-    png_writer
-        .finish()
-        .map_err(|e| GradeError::Png(e.to_string()))?;
-    Ok(())
+    let rgb = image.layer_data.channel_data.pixels;
+    grade_to_png(&rgb.px, rgb.w, rgb.h, cfg, png_path)
 }

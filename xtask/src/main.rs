@@ -74,10 +74,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use galaxy_core::{DVec3, ForceSolver, Species, State};
-use galaxy_grade::{grade_file, BloomConfig, GradeConfig, ToneMap};
+use galaxy_grade::{grade_file, grade_to_png, BloomConfig, GradeConfig, ToneMap};
 use galaxy_ic::{ExponentialDisk, Plummer};
 use galaxy_render::camera::DEFAULT_MARGIN;
-use galaxy_render::{smooth_envelope, write_exr, Camera, CameraPath, RenderConfig, Renderer};
+use galaxy_render::{
+    smooth_envelope, write_exr, Camera, CameraPath, HdrImage, RenderConfig, Renderer,
+};
 use galaxy_renderprep::{
     initial_radius_colors, knn_density, prepare, subframe, ColorMode, CompressionHue,
     DispersionColoring, FrameData, HermiteSpan, PrepConfig, RadialRamp, SigmaReference,
@@ -87,6 +89,7 @@ use galaxy_solvers::sph::{
     HashGrid, HydroParams, SUPPORT,
 };
 use galaxy_solvers::BarnesHut;
+use galaxy_xtask::frame_sink::FrameSink;
 use galaxy_xtask::isolated_disk::{backend_from_flags, run_isolated_disk};
 use galaxy_xtask::simulate::simulate_snapshots;
 use galaxy_xtask::spec::{
@@ -299,14 +302,29 @@ fn regrade(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     std::fs::create_dir_all(&cfg.png_dir)?;
+    // Frames are independent: grade them on a worker pool (`frame_sink`), one
+    // frame per job, byte-identical to the serial loop this replaces.
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    let sink = {
+        let (png_dir, grade) = (cfg.png_dir.clone(), cfg.grade);
+        FrameSink::new(workers, workers * 2, move |exr: PathBuf| {
+            // The extension filter above guarantees a stem exists.
+            let Some(stem) = exr.file_stem() else {
+                return Ok(());
+            };
+            let png = png_dir.join(stem).with_extension("png");
+            grade_file(&exr, &png, &grade)?;
+            Ok(())
+        })
+    };
     for exr in &exrs {
-        // The extension filter above guarantees a stem exists.
-        let Some(stem) = exr.file_stem() else {
-            continue;
-        };
-        let png = cfg.png_dir.join(stem).with_extension("png");
-        grade_file(exr, &png, &cfg.grade)?;
+        sink.submit(exr.clone())
+            .map_err(|e| -> Box<dyn std::error::Error> { e })?;
     }
+    sink.finish()
+        .map_err(|e| -> Box<dyn std::error::Error> { e })?;
     println!(
         "regraded {} frames ({:?}) → {}",
         exrs.len(),
@@ -3409,6 +3427,33 @@ fn run_movie(
     };
     let renderer = Renderer::new()?;
 
+    // The CPU tail of every frame — EXR write, bloom, local tone, 16-bit PNG —
+    // runs on a bounded worker pool (`frame_sink`) so it overlaps the GPU render
+    // of the next frame and spreads across cores. Measured 2026-09-05 at 120k
+    // FULL: ~10 ms of GPU render against ~1.5 s of single-threaded grade per
+    // 720p frame, so the old serial loop was 99% CPU tail. Byte-identical output
+    // (same function on the same frame; only the thread changes). One core
+    // stays with the render thread; the queue bound (2× workers) caps the frames
+    // held in memory while the CPU catches up (~15 MB each at 720p).
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .saturating_sub(1)
+        .max(1);
+    let sink = {
+        let (exr_dir, frame_dir) = (exr_dir.clone(), frame_dir.clone());
+        FrameSink::new(workers, workers * 2, move |(i, img): (usize, HdrImage)| {
+            let exr = exr_dir.join(format!("frame_{i:05}.exr"));
+            let png = frame_dir.join(format!("frame_{i:05}.png"));
+            write_exr(&exr, &img)?;
+            // The grade is opaque (alpha dropped), exactly as `grade_file` reads
+            // the EXR back; EXR stores f32 losslessly, so this is the same frame.
+            let rgb: Vec<[f32; 3]> = img.pixels.iter().map(|p| [p[0], p[1], p[2]]).collect();
+            grade_to_png(&rgb, img.width as usize, img.height as usize, &gcfg, &png)?;
+            Ok(())
+        })
+    };
+
     // 4. Hermite temporal upsampling (M6c): `subframes` in-betweens per snapshot
     //    interval, plus the final snapshot itself → (n-1)·subframes + 1 frames.
     //    Star formation rides this same path (natal-ember-forge smooth-interp
@@ -3435,10 +3480,8 @@ fn run_movie(
                 .fold(0.0f32, |m, &c| m.max(c));
             println!("mid-frame sanity: total_flux {flux:?}, peak pixel {peak:.3}");
         }
-        let exr = exr_dir.join(format!("frame_{i:05}.exr"));
-        let png = frame_dir.join(format!("frame_{i:05}.png"));
-        write_exr(&exr, &img)?;
-        grade_file(&exr, &png, &gcfg)?;
+        sink.submit((i, img))
+            .map_err(|e| -> Box<dyn std::error::Error> { e })?;
         Ok(())
     };
     let t_render = std::time::Instant::now();
@@ -3531,10 +3574,16 @@ fn run_movie(
         emit(i, last, gas)?;
         i += 1;
     }
+    let t_render_thread = t_render.elapsed().as_secs_f64();
+    // Drain the queue: every submitted frame is on disk (or the first failure
+    // surfaces here) before the movie is encoded.
+    sink.finish()
+        .map_err(|e| -> Box<dyn std::error::Error> { e })?;
     println!(
-        "rendered + graded {i} frames → {} in {:.1} s",
+        "rendered + graded {i} frames → {} in {:.1} s          (render thread {:.1} s; grade tail on {workers} workers)",
         frame_dir.display(),
-        t_render.elapsed().as_secs_f64()
+        t_render.elapsed().as_secs_f64(),
+        t_render_thread,
     );
     if !light_counts.is_empty() {
         let mut sorted = light_counts.clone();

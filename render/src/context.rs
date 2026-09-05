@@ -50,8 +50,39 @@ pub(crate) fn render_context() -> Result<RenderContext, RenderError> {
 }
 
 async fn create_async() -> Result<RenderContext, RenderError> {
-    let _ = &DEVICE_CREATIONS;
-    todo!("H10: shared render device")
+    let instance = wgpu::Instance::default();
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None, // headless
+            force_fallback_adapter: false,
+        })
+        .await
+        .map_err(|_| RenderError::NoAdapter)?;
+
+    if !adapter
+        .features()
+        .contains(wgpu::Features::FLOAT32_BLENDABLE)
+    {
+        return Err(RenderError::MissingFeature("FLOAT32_BLENDABLE".to_string()));
+    }
+
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("galaxy-render-shared-device"),
+            required_features: wgpu::Features::FLOAT32_BLENDABLE,
+            required_limits: wgpu::Limits::default(),
+            memory_hints: wgpu::MemoryHints::default(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            trace: wgpu::Trace::Off,
+        })
+        .await
+        .map_err(|e| RenderError::Device(e.to_string()))?;
+
+    // Count only a *successful* creation — a failed probe must not tick this,
+    // and the `OnceLock` guarantees this runs at most once.
+    DEVICE_CREATIONS.fetch_add(1, Ordering::Relaxed);
+    Ok(RenderContext { device, queue })
 }
 
 impl Clone for RenderError {

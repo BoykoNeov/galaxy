@@ -8,8 +8,8 @@
 
 use exr::prelude::write_rgba_file;
 use galaxy_grade::{
-    grade_file, grade_pixels, grade_to_png, BloomConfig, GradeConfig, GradeError,
-    LocalToneConfig, ToneMap,
+    grade_file, grade_pixels, grade_to_png, BloomConfig, GradeConfig, GradeError, LocalToneConfig,
+    ToneMap,
 };
 
 fn scratch(name: &str) -> std::path::PathBuf {
@@ -23,7 +23,9 @@ fn scratch(name: &str) -> std::path::PathBuf {
 fn lcg_image(w: usize, h: usize, seed: u64) -> Vec<[f32; 3]> {
     let mut s = seed;
     let mut next = || {
-        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((s >> 40) as f32) / ((1u64 << 24) as f32)
     };
     let mut px: Vec<[f32; 3]> = (0..w * h)
@@ -99,7 +101,10 @@ fn grade_pixels_returns_the_encoded_png_bytes() {
     let on_disk = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "not a PNG signature");
-    assert_eq!(bytes, on_disk, "grade_to_png must write exactly grade_pixels' bytes");
+    assert_eq!(
+        bytes, on_disk,
+        "grade_to_png must write exactly grade_pixels' bytes"
+    );
 }
 
 #[test]

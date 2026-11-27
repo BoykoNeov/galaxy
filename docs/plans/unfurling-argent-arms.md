@@ -680,8 +680,12 @@ real galaxy) from that same start-up pile-up. Gate line 2 is what catches it.
     has no gate arms until t = 16. The bulge run shows them from t = 8.
   - *The gas ring is not stuck.* In the radial gas profile, the outer gas peak follows
     the star wave outward (0.83 → 1.53 for gas, 0.78 → 1.58 for stars, t = 4.0 → 8.0)
-    and fades. The inner "ring" is the rim of the central gas disc, which spreads back
-    out (R ≈ 0.47 at t = 5.6 → 0.73 at t = 8.8) into the gap the wave swept.
+    and fades. The inner "ring" is the rim of the central gas disc, which moves slowly
+    outward (R ≈ 0.47 at t = 5.6 → 0.73 at t = 8.8). *Two readings fit that profile:*
+    the disc refilling the gap the wave swept, or a ring the growing bar drives
+    (bar strength 2.4 → 9.2 over the same time, and a slowing bar moves its rings
+    out). Before H13 is called the fix, check whether the rim radius tracks the bar
+    length. If it does, the H13 fix may not remove the ring.
   - *Score so far:* bar strength climbs from 2.4 to 9.2 (t = 6.4 → 8.8), 84% of the gas
     is left, and on-arm young stars average 60% against the 65% line.
   - The decision moves to the end of the run. If arms never form, fix H13 before

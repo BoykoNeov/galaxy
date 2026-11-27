@@ -138,7 +138,8 @@ pub enum ModelSpec {
     /// Optionally gas-rich (S3): an isothermal SPH layer splitting the disk mass,
     /// so dense gas in the arms can form stars. Gas adds a THIRD progenitor — the
     /// IC's body-frame gas tag 4 is re-tagged to 2 at build time, and a formed star
-    /// keeps that tag, so the palette is [halo, disk, gas-born stars].
+    /// keeps that tag, so the palette is [halo, disk, gas-born stars]. With a
+    /// bulge, the bulge takes tag 2 and the gas 3: [halo, disk, bulge, gas-born].
     DiskPlummerSingle {
         galaxy: DiskGalaxySpec<PlummerSpec>,
         counts: Counts<SingleDiskCounts>,

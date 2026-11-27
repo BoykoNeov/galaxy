@@ -184,7 +184,11 @@ fn spheroid_pull_counts_the_halo_and_the_bulge_but_not_the_disk() {
     // point masses, and nothing from the other disk particles.
     let eps = 0.05;
     let (m_halo, m_bulge) = (2.0, 0.7);
-    let x_bulge = DVec3::new(0.1, -0.2, 0.05);
+    // Far from the halo particle: Barnes-Hut lumps nearby masses into one monopole
+    // (its normal approximation), so the two sources must sit where every cell
+    // holding both is opened; cells holding one massive particle plus massless disk
+    // particles have their COM exactly on it, so the expectation stays exact.
+    let x_bulge = DVec3::new(0.0, 0.0, -3.0);
     let pos = vec![
         DVec3::ZERO,
         DVec3::new(1.0, 0.0, 0.0),

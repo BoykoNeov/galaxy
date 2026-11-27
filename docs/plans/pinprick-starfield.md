@@ -48,6 +48,8 @@ xtask: optional `[look] max_splat_px` (default absent = off), validated
 finite `> 0`; plumbed into the movie `RenderConfig`. Pixel units are
 resolution-literal (the `min_splat_px` precedent): QUICK 360p ↔ FULL 1080p
 needs ~3× the value for the same relative look — documented at the knob.
+(Superseded 2026-11-27 by braided-frame-relay P5: the value now means pixels
+at QUICK 360p and the build scales it by height/360; FULL is 720p, not 1080p.)
 
 ## Gates
 

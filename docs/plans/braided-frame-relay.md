@@ -178,12 +178,26 @@ the grade path did not.)
   alpha channel of every retained EXR (the gate written for it,
   `black_rows_do_not_change_*`, fails on the old code in A only). Nothing in
   the pipeline reads A (grade drops it), and coverage of invisible particles
-  is arguably wrong anyway, but it is an output change → user's call. The
-  red and green `render.rs` and the GPU gate `render/tests/black_splats.rs`
-  are kept in `W:\temp\claude\movie-speed\p6\` until decided (a scratch
-  location — if it is gone, re-derive from the description above: a
-  `gpu_splats(frame)` filter on `emissive != 0` replacing the inline map in
-  `render_frame_with_gas`, the gate comparing RGB only).
+  is arguably wrong anyway, but it is an output change → user's call.
+  (Decided 2026-11-27: landed, see below.)
+
+### Status, 2026-11-27 (later) — P5 + P6 landed (user's call)
+
+- **P6:** `render.rs::gpu_splats` drops zero-emission rows at upload;
+  `render/tests/black_splats.rs` pins "black rows ≡ rows deleted" (stars
+  ortho + perspective, all-black ≡ empty, gas + scatter + shadows). EXR
+  alpha changes (black splats no longer add coverage); RGB does not.
+- **P5:** `max_splat_px` and `[look.local_tone] radius` are pixels *as seen
+  at QUICK 360p*; `spec.rs::build_scenario` multiplies them by
+  `resolution_scale(height)` = height/360 (QUICK ×1, FULL 720p ×2).
+  `spiral` rewritten 3.0 → 1.5 (FULL unchanged, QUICK now 1.5 px);
+  `gasrich` / `gasrich-sf` keep 2.0 / local 2.0, so their FULL renders now
+  draw a 4 px cap and blur at 64 px. `regrade --local-radius` stays literal
+  (pass 64 on FULL EXRs); bloom is not scaled (tuned at 720p).
+- **End-to-end check:** the 193-frame FULL `spiral` re-rendered from the 25
+  retained S0 snapshots with both changes: **0 of 193 PNGs differ** (byte
+  compare) from the September `lookdev\baked\frames`.
+- P1b still awaits a user call.
 
 ### P1 — Parallelise the local-tone and bloom blurs inside one frame
 
@@ -295,7 +309,7 @@ chosen and where the A/B lives). The `xtask/tests/scenario_build.rs` preset
 reproduction gates pin `disk`/`dm`/`cuspy`, not `spiral`, so no literal needs
 changing — check with `cargo test -p galaxy-xtask` anyway.
 
-### P5 — Resolution-relative look knobs (the pinprick deferral)
+### P5 — Resolution-relative look knobs (the pinprick deferral) — DONE 2026-11-27
 
 **Why.** `max_splat_px` and `[look.local_tone].radius` are pixel-literal; the
 docs at both knobs say FULL wants ~3× the QUICK value and nobody re-tunes.
@@ -319,7 +333,7 @@ Then re-run the `spiral` P4 look at FULL — the baked cap was chosen at 720p,
 so divide it by 2 when this lands (a 3 px FULL cap becomes `1.5` in the
 file), and note that in the preset header.
 
-### P6 — Skip zero-brightness splats before upload
+### P6 — Skip zero-brightness splats before upload — DONE 2026-11-27
 
 **Why.** With the halo hidden, 80k of the spiral's 120k splats are black. The
 GPU draws them anyway (10 ms/frame is cheap, so this is a tidy-up, not a

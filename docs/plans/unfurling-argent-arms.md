@@ -585,7 +585,8 @@ Everything below is **contingent on S0**, and S0's result may reorder it.
 - **S4 — the hero render.** Single-galaxy framing (face-on for arms, or a slow
   tilt), and a re-tune of the resolution-literal look knobs: `max_splat_px` and
   `[look.local_tone].radius` are both documented as tuned at QUICK 360p and
-  wanting ~3× at 1080p.
+  wanting ~3× at 1080p. (Done 2026-11-27, braided-frame-relay P5: both now
+  scale with frame height automatically.)
 
 ## Risks held open
 

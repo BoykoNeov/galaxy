@@ -695,6 +695,34 @@ real galaxy) from that same start-up pile-up. Gate line 2 is what catches it.
     is left, and on-arm young stars average 60% against the 65% line.
   - The decision moves to the end of the run. If arms never form, fix H13 before
     bulge + gas.
+- **Final outcome (run ended t = 48, 2026-11-28; log `W:\temp\claude\spiral-gas\gate_final.log`,
+  montage `faceon_sf48_final.png`).** Scored against the lines below:
+  1. **On the arms: FAIL**, 60.5% (33 snapshots with ≥ 30 counted young stars;
+     each holds only 10–80 stars, so single rows are noisy). In the montage the
+     formed stars sit mostly in a central clump while the gas row shows clear,
+     many-armed trailing spirals. Reading from the pictures, not measured: stars
+     form where the gas piles up in the middle, not along the arms.
+  2. **Keeps forming: PASS**, 31.4% of the formed mass after t = 24; 62.8% of the
+     gas left at t = 48.
+  3. **Stellar arms: PASS, and the guard above did not trigger.** At the control's
+     2.0 spacing (nearest snapshot to each check) the old-star disk shows arms in
+     10 of 25 checks (13 with the other tie-break; 27 of all 61 snapshots, t = 14.4
+     – 41.6), against 4 of 25 for the gas-free no-bulge control. Not a claim that
+     gas causes arms: the gas run's star disk is also 15% lighter (disk mass
+     scaled by 1 − f), and it is one realization.
+  4. **Step: PASS** by construction (`dt_max = 0.02`).
+  - The bar column jumps between neighbouring rows (11.1 → 5.0 → 8.1 at
+    t = 36.8–38.4) and reads 2.4 at t = 48, so the "2.4 → 9.2" climb quoted at
+    t = 8.8 is not a trend. Do not quote bar strength from single rows.
+  - The ring-vs-bar check is moot: arms did form.
+  - **The movie shows none of this.** Frame 300 of the run's movie is a pale round
+    cloud of dots with a white core: no arms, no visible gas, no blue young
+    stars. The halo is already black and the camera is near face-on (10–30° tilt),
+    so the arms are buried by the 40k evenly bright old stars and the
+    0.03 exposure set for the bar. The physics made gas arms; the picture does
+    not show them yet. That is the look pass's job.
+  - Pre-fixed reading for line 1: tune the threshold before anything else. Next
+    run awaits the user's call (threshold tune vs the bulge + gas probe).
 
 **Tuning method, fixed now** (the merger's numbers do not carry over):
 - *Density threshold.* Set between the gas density at t = 0 and the arm peaks at

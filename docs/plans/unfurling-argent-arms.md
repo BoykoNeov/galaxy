@@ -554,7 +554,7 @@ fix, or a showcase render of the arm-rich bulge run.
 in its scenario model and checks the particle count, so it reuses the run's
 snapshots through a COPY with the bulge's tag 2 rewritten to 1 (bulge stars drawn
 as disk stars, same particle mass 1e-5), and a temporary copy of `spiral.toml`
-counting 49612 luminous stars. All under `W:	emp\claude\denser-centre\`:
+counting 49612 luminous stars. All under `W:\temp\claude\denser-centre\`:
 `render_bulge_dim\movie.mp4` (+ its `spiral_bulge_dim.toml`, `frames\`) and the
 A/B sheet `render_ab.png` (rows: shipped exposure 0.03, 0.01, bulge drawn black;
 columns t = 12, 14, 26, 40). At the shipped exposure the bulge saturates the

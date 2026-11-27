@@ -178,7 +178,11 @@ fn plan_block_never_exceeds_dt_max() {
     // CFL target 0.25 and a large growth memory: only the cap can bind.
     let full = plan_block(1.0, 10.0, 10.0, &c);
     assert!(!full.lands);
-    assert!((full.dt_target - 0.02).abs() < 1e-15, "dt_target {}", full.dt_target);
+    assert!(
+        (full.dt_target - 0.02).abs() < 1e-15,
+        "dt_target {}",
+        full.dt_target
+    );
     assert!((full.dt - 0.02).abs() < 1e-15, "full block dt {}", full.dt);
     // Landing block: 0.1 remaining at a 0.02 ceiling ⇒ 5 steps of 0.02.
     let land = plan_block(1.0, 10.0, 0.1, &c);
@@ -187,7 +191,11 @@ fn plan_block_never_exceeds_dt_max() {
     assert!(land.dt <= 0.02 + 1e-15, "landing dt {}", land.dt);
     // A tighter CFL target still wins below the cap.
     let tight = plan_block(0.04, 10.0, 10.0, &c);
-    assert!((tight.dt_target - 0.01).abs() < 1e-15, "tight {}", tight.dt_target);
+    assert!(
+        (tight.dt_target - 0.01).abs() < 1e-15,
+        "tight {}",
+        tight.dt_target
+    );
     // A cap far above every target plans exactly what no cap plans.
     let mut loose = c.clone();
     loose.dt_max = 1e9;
@@ -212,8 +220,14 @@ fn run_adaptive_rejects_a_non_positive_dt_max() {
         let mut sink = CollectingSink::default();
         let err = run_adaptive(&mut s, &mut solver, &mut integ, &bg, &c, &mut sink)
             .expect_err("a non-positive step ceiling is a config error");
-        assert!(format!("{err}").contains("dt_max"), "dt_max = {bad}: `{err}`");
-        assert!(sink.snaps.is_empty(), "rejected before any snapshot is written");
+        assert!(
+            format!("{err}").contains("dt_max"),
+            "dt_max = {bad}: `{err}`"
+        );
+        assert!(
+            sink.snaps.is_empty(),
+            "rejected before any snapshot is written"
+        );
     }
 }
 

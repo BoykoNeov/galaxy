@@ -1197,6 +1197,14 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
                 .into(),
         );
     }
+    if let Some(a) = &s.sim.adaptive {
+        if a.dt_max.is_nan() || a.dt_max <= 0.0 {
+            return Err(format!(
+                "[sim.adaptive] dt_max must be positive (may be inf), got {}",
+                a.dt_max
+            ));
+        }
+    }
     if let Some(ind) = &s.sim.individual {
         // `hydro+gravity` (I-grav / lever b) is now built — it subcycles gravity on a
         // cached stale tree, giving collisionless stars finite gravitational rungs.
@@ -3264,22 +3272,35 @@ seed = 7
     #[test]
     fn adaptive_dt_max_parses_and_rejects_non_positive() {
         let gasrich = preset("gasrich").unwrap();
-        let capped = edit(gasrich, "[sim.adaptive]
-", "[sim.adaptive]
+        let capped = edit(
+            gasrich,
+            "[sim.adaptive]
+",
+            "[sim.adaptive]
 dt_max = 0.02
-");
+",
+        );
         let spec = parse_scenario_toml(&capped).expect("a capped adaptive step parses");
         assert_eq!(spec.sim.adaptive.expect("[sim.adaptive]").dt_max, 0.02);
         // Absent ⇒ no cap (every pre-S3 scenario, unchanged).
         let plain = parse_scenario_toml(gasrich).unwrap();
         assert_eq!(plain.sim.adaptive.unwrap().dt_max, f64::INFINITY);
         for bad in ["0.0", "-0.02", "nan"] {
-            let text = edit(gasrich, "[sim.adaptive]
-", &format!("[sim.adaptive]
+            let text = edit(
+                gasrich,
+                "[sim.adaptive]
+",
+                &format!(
+                    "[sim.adaptive]
 dt_max = {bad}
-"));
+"
+                ),
+            );
             let err = parse_scenario_toml(&text).expect_err(bad);
-            assert!(err.contains("dt_max"), "dt_max = {bad}: wrong reason `{err}`");
+            assert!(
+                err.contains("dt_max"),
+                "dt_max = {bad}: wrong reason `{err}`"
+            );
         }
     }
 

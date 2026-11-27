@@ -342,7 +342,7 @@ fn build_adaptive_config(
     Ok(AdaptiveConfig {
         courant: a.courant,
         max_growth: a.max_growth,
-        dt_max: f64::INFINITY,
+        dt_max: a.dt_max,
         block_steps: a.block_steps,
         output_dt: s.snapshot_every as f64 * s.dt,
         n_outputs: s.n_steps / s.snapshot_every,
@@ -554,6 +554,13 @@ pub fn simulate_gas_gpu_adaptive(
         )
         .into());
     }
+    if adaptive.dt_max.is_nan() || adaptive.dt_max <= 0.0 {
+        return Err(format!(
+            "dt_max must be positive (may be inf), got {}",
+            adaptive.dt_max
+        )
+        .into());
+    }
     if adaptive.block_steps == 0 {
         return Err("block_steps must be >= 1".into());
     }
@@ -701,14 +708,25 @@ mod tests {
     #[test]
     fn adaptive_config_carries_the_scenario_step_ceiling() {
         let text = preset("gasrich").unwrap();
-        assert!(text.contains("[sim.adaptive]\n"), "gasrich ships [sim.adaptive]");
+        assert!(
+            text.contains("[sim.adaptive]\n"),
+            "gasrich ships [sim.adaptive]"
+        );
         let text = text.replace("[sim.adaptive]\n", "[sim.adaptive]\ndt_max = 0.02\n");
         let s = build_scenario(&parse_scenario_toml(&text).unwrap(), true);
-        let a = s.adaptive.expect("[sim.adaptive] threads to the runtime scenario");
+        let a = s
+            .adaptive
+            .expect("[sim.adaptive] threads to the runtime scenario");
         assert_eq!(build_adaptive_config(&s, &a).unwrap().dt_max, 0.02);
         // Absent ⇒ no cap.
-        let plain = build_scenario(&parse_scenario_toml(preset("gasrich").unwrap()).unwrap(), true);
+        let plain = build_scenario(
+            &parse_scenario_toml(preset("gasrich").unwrap()).unwrap(),
+            true,
+        );
         let a = plain.adaptive.unwrap();
-        assert_eq!(build_adaptive_config(&plain, &a).unwrap().dt_max, f64::INFINITY);
+        assert_eq!(
+            build_adaptive_config(&plain, &a).unwrap().dt_max,
+            f64::INFINITY
+        );
     }
 }

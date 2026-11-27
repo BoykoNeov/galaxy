@@ -365,7 +365,11 @@ pub fn plan_block(limit: f64, prev_target: f64, remaining: f64, cfg: &AdaptiveCo
     // (the `.min` with `courant·limit` wins on a tightening bound) but GROWS at most
     // `max_growth×` per block (D2b). The growth memory `prev_target` is the previous
     // block's `dt_target`, never its landing-clamped `dt`.
-    let dt_target = (cfg.courant * limit).min(cfg.max_growth * prev_target);
+    // The hard ceiling `dt_max` (S3) applies last: it can only tighten the target,
+    // so an infinite cap is an exact no-op (`x.min(inf) == x`).
+    let dt_target = (cfg.courant * limit)
+        .min(cfg.max_growth * prev_target)
+        .min(cfg.dt_max);
 
     if remaining > dt_target * cfg.block_steps as f64 {
         // The interval does not fit in one block — advance a full block at dt_target
@@ -423,6 +427,12 @@ pub fn run_adaptive(
     }
     if config.block_steps == 0 {
         return Err(SimError::Config("block_steps must be >= 1".to_string()));
+    }
+    if config.dt_max.is_nan() || config.dt_max <= 0.0 {
+        return Err(SimError::Config(format!(
+            "dt_max must be positive (may be inf), got {}",
+            config.dt_max
+        )));
     }
     if !(config.output_dt.is_finite() && config.output_dt > 0.0) {
         return Err(SimError::Config(format!(

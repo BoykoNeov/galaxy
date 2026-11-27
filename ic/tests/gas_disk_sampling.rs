@@ -260,6 +260,41 @@ fn sampled_gas_is_tagged_species_gas_and_progenitor_four() {
     assert_eq!(collisionless, N_HALO + N_DISK);
 }
 
+/// Every SoA column must have one row per particle. The `u` (E-series) and
+/// `formation_time` (SF series) columns arrived after this sampler; the pair IC
+/// rebuilds its `State` from scratch so it never noticed, but a single gas-rich disk
+/// (S3, unfurling-argent-arms) hands this state straight to the pipeline, whose
+/// snapshot writer rejects mismatched columns. Gas starts at `u = 0` (the scenario
+/// layer seeds `u` for an adiabatic run) and is primordial (no formation time).
+#[test]
+fn sampled_gas_disk_fills_every_column() {
+    let d = fiducial_gas();
+    let s = d.sample_gas(N_HALO, N_DISK, N_GAS, SEED);
+    let n = N_HALO + N_DISK + N_GAS;
+    assert_eq!(
+        (
+            s.pos.len(),
+            s.vel.len(),
+            s.mass.len(),
+            s.id.len(),
+            s.progenitor.len(),
+            s.kind.len(),
+            s.u.len(),
+            s.formation_time.len(),
+        ),
+        (n, n, n, n, n, n, n, n),
+        "one row per particle in every column"
+    );
+    for &i in &gas_indices(&s) {
+        assert_eq!(s.u[i], 0.0, "gas row {i}: u starts at 0");
+        assert_eq!(
+            s.formation_time[i],
+            State::PRIMORDIAL,
+            "gas row {i}: primordial, not yet a formed star"
+        );
+    }
+}
+
 #[test]
 fn gas_rich_disk_has_zero_net_momentum_and_com() {
     let d = fiducial_gas();

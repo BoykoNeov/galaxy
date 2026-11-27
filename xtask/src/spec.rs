@@ -20,8 +20,8 @@ use serde::Deserialize;
 use galaxy_core::{Progenitor, Species, State};
 use galaxy_grade::LocalToneConfig;
 use galaxy_ic::{
-    DiskCollision, ExponentialDisk, Nfw, NfwCollision, Orientation, Plummer, SphericalHalo,
-    TruncatedNfw,
+    DiskCollision, ExponentialDisk, Hernquist, Nfw, NfwCollision, Orientation, Plummer,
+    SphericalHalo, TruncatedNfw,
 };
 use galaxy_render::ShadowBake;
 use galaxy_renderprep::{
@@ -786,6 +786,10 @@ struct ModelTable {
     /// gas too, but no scenario needs it — kept minimal).
     #[serde(default)]
     gas: Option<toml::Value>,
+    /// Optional hot Hernquist bulge, on `disk-plummer-single` only (S3); every
+    /// other kind rejects it.
+    #[serde(default)]
+    bulge: Option<toml::Value>,
 }
 
 impl ModelTable {
@@ -846,6 +850,13 @@ impl TryFrom<ModelTable> for ModelSpec {
                 Ok(())
             }
         };
+        // The bulge is a single-disk knob (the pair ICs refuse a bulge outright).
+        if t.bulge.is_some() && t.kind != "disk-plummer-single" {
+            return Err(format!(
+                "model kind `{}` takes no `[model.bulge]` (a bulge is supported on                  disk-plummer-single only)",
+                t.kind
+            ));
+        }
         match t.kind.clone().as_str() {
             "disk-plummer" => {
                 let (g1, g2) = t.pair_galaxies("disk-plummer")?;
@@ -864,7 +875,7 @@ impl TryFrom<ModelTable> for ModelSpec {
                     galaxy: field(g, "galaxy")?,
                     counts: field(t.counts, "counts")?,
                     gas: t.gas.map(|v| field(v, "gas")).transpose()?,
-                    bulge: None,
+                    bulge: t.bulge.map(|v| field(v, "bulge")).transpose()?,
                 })
             }
             "disk-nfw" => {
@@ -1046,7 +1057,7 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
             galaxy,
             counts,
             gas,
-            ..
+            bulge,
         } => {
             validate_disk(galaxy, "galaxy")?;
             positive(galaxy.halo.mass, "galaxy halo mass")?;
@@ -1092,6 +1103,17 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
             //  * gas counts on a gas-free model are a dead knob, refused;
             //  * gas + rigid halo is refused: the SPH composite is not wrapped in
             //    the external field, so the run would silently drop the halo.
+            // Bulge (S3): a positive Hernquist mass and scale. A rigid halo is refused
+            // with it: the rigid path is the H2 diagnostic control, which samples
+            // halo-free and never builds a bulge, so the bulge would silently vanish.
+            if let Some(b) = bulge {
+                positive(b.mass, "galaxy bulge mass")?;
+                positive(b.scale, "galaxy bulge scale")?;
+                if galaxy.halo.rigid {
+                    return Err("a rigid halo cannot be combined with a bulge: the rigid                                 path is a diagnostic control that never builds one, so                                 the bulge would silently vanish"
+                        .into());
+                }
+            }
             match gas {
                 None => {
                     if counts.full.gas != 0 || counts.quick.gas != 0 {
@@ -1108,8 +1130,8 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
                                     silently drop the halo"
                             .into());
                     }
-                    let disk =
-                        disk_galaxy(galaxy, Plummer::new(G, galaxy.halo.mass, galaxy.halo.scale));
+                    // Q_gas sees the bulge's κ, so check the disk it will ride on.
+                    let disk = single_disk_model(galaxy, bulge.as_ref());
                     disk.check_gas(gas.fraction, gas.sound_speed)
                         .map_err(|e| format!("galaxy gas: {e}"))?;
                     validate_gas_eos(gas)?;
@@ -1119,11 +1141,12 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
             // existing, and disk particles keep `Progenitor(1)` — so palette index 1
             // must still be there. Gas adds progenitor 2 (re-tagged from the IC's
             // body-frame 4 at build): formed stars keep it, so the palette covers it.
-            if gas.is_some() {
-                (3, false) // halo 0, disk 1, gas + gas-born stars 2
-            } else {
-                (2, false) // halo 0, disk 1
-            }
+            // A bulge takes tag 2 and pushes the gas to 3.
+            // halo 0, disk 1, [bulge 2], [gas + gas-born stars: next]
+            (
+                2 + u16::from(bulge.is_some()) + u16::from(gas.is_some()),
+                false,
+            )
         }
         ModelSpec::DiskNfw {
             galaxy1,
@@ -1907,13 +1930,14 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
             galaxy,
             counts,
             gas,
-            ..
+            bulge,
         } => {
             let c = if quick { counts.quick } else { counts.full };
-            let halo = Plummer::new(G, galaxy.halo.mass, galaxy.halo.scale);
+            // With a bulge (S3) the IC appends its stars, tag 2, after the disk; the
+            // count follows from the disk's and the bulge mass.
+            let disk = single_disk_model(galaxy, bulge.as_ref());
             match gas {
                 None => {
-                    let disk = disk_galaxy(galaxy, halo);
                     let state = disk.sample(c.halo, c.disk, spec.seed);
                     // The brightness unit is the disk particle mass, as for the pair
                     // kinds: disk flux is set by disk MASS, not by how finely it is
@@ -1925,9 +1949,9 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
                 // S3: gas splits the disk mass. The IC's stellar draw is bit-identical
                 // to the gas-free one at the same seed; only the star masses shrink.
                 Some(gas) => {
-                    let disk = disk_galaxy(galaxy, halo).with_gas(gas.fraction, gas.sound_speed);
+                    let disk = disk.with_gas(gas.fraction, gas.sound_speed);
                     let mut state = disk.sample_gas(c.halo, c.disk, c.gas, spec.seed);
-                    retag_single_disk_gas(&mut state);
+                    retag_single_disk_gas(&mut state, bulge.is_some());
                     // The brightness unit is the STELLAR particle mass (the pair
                     // kind's rule): gas took `fraction` of the disk mass.
                     let unit_mass = (1.0 - gas.fraction) * galaxy.disk_mass / c.disk as f64;
@@ -2252,16 +2276,31 @@ fn sample_disks_gas<H: SphericalHalo, S>(
     (state, stellar_particle_mass)
 }
 
-/// Re-tag a single disk's gas from the IC's body-frame `Progenitor(4)` to
-/// `Progenitor(2)` (S3), so the single kind's tags are dense: halo 0, stars 1,
-/// gas 2. A star formed from gas keeps its gas tag, so palette index 2 is the
-/// gas-born population's base color. (Tag 2 is also the S0c bulge's, but a bulge
-/// cannot carry gas — `ExponentialDisk::with_gas` refuses it — so they never meet.)
-fn retag_single_disk_gas(state: &mut State) {
+/// The single kind's disk model (S1/S3): the galaxy's disk in its Plummer halo,
+/// plus the Hernquist bulge when one is declared. Validation and build share it,
+/// so the gas stability check sees exactly the disk that gets sampled.
+fn single_disk_model(
+    g: &DiskGalaxySpec<PlummerSpec>,
+    bulge: Option<&BulgeSpec>,
+) -> ExponentialDisk<Plummer> {
+    let disk = disk_galaxy(g, Plummer::new(G, g.halo.mass, g.halo.scale));
+    match bulge {
+        Some(b) => disk.with_bulge(Hernquist::new(G, b.mass, b.scale)),
+        None => disk,
+    }
+}
+
+/// Re-tag a single disk's gas from the IC's body-frame `Progenitor(4)` to the
+/// next dense tag (S3): halo 0, stars 1, [bulge 2], gas next — so 2 without a
+/// bulge, 3 with one. A star formed from gas keeps its gas tag, so that palette
+/// index is the gas-born population's base color. The IC tags the bulge 2 and the
+/// gas 4, so the two never collide before or after the re-tag.
+fn retag_single_disk_gas(state: &mut State, has_bulge: bool) {
+    let gas_tag = Progenitor(if has_bulge { 3 } else { 2 });
     for (p, k) in state.progenitor.iter_mut().zip(&state.kind) {
         if *k == Species::Gas {
             debug_assert_eq!(p.0, 4, "the single-disk IC tags gas Progenitor(4)");
-            *p = Progenitor(2);
+            *p = gas_tag;
         }
     }
 }
@@ -2295,8 +2334,14 @@ fn single_disk_info(
     } else {
         String::new()
     };
+    let n_bulge = disk.bulge_particle_count(c.disk);
+    let bulge_word = if n_bulge > 0 {
+        format!(" + bulge {n_bulge}")
+    } else {
+        String::new()
+    };
     format!(
-        "IC: {} particles ({halo_word} + disk {}{gas_word}), disk particle mass \
+        "IC: {} particles ({halo_word} + disk {}{bulge_word}{gas_word}), disk particle mass \
          {disk_particle_mass:.3e}; disk/halo = {:.2}, Q_0 = {}, eps={}; T={t_total:.0} = \
          {:.1} rotations at R={r_ref} (T_orb={t_orbit:.3}, {:.0} steps/rotation)",
         state.len(),

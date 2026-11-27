@@ -133,16 +133,17 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
     /// ([`relative_potential`](Self::relative_potential)), so it starts in
     /// equilibrium with the halo and disk, not just itself. Panics if the bulge's
     /// `G` differs from the disk's.
+    ///
+    /// Commutes with [`with_gas`](Self::with_gas) (S3): the gas layer sees the bulge
+    /// in its rotation and stability, and
+    /// [`sample_gas`](Self::sample_gas) appends the gas (`Progenitor(4)`) after the
+    /// bulge stars.
     pub fn with_bulge(mut self, bulge: Hernquist) -> Self {
         assert!(
             bulge.g == self.g,
             "the bulge must share the disk's gravitational constant G ({} vs {})",
             bulge.g,
             self.g
-        );
-        assert!(
-            self.gas.is_none(),
-            "a disk with a bulge cannot carry gas in v1 (S0c): the gas layout and              progenitor tags are written for bulge-free disks"
         );
         self.bulge = Some(bulge);
         self

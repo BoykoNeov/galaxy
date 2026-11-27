@@ -2150,6 +2150,19 @@ late-time positions — N-body is chaotic).
     (the residual map agrees). 193 frames: 686.8 s → 57 s. Look-dev A/Bs
     retained under `M:\claud_projects\temp\perf_2026-09-05\`; what was baked
     is in the `spiral.toml` header. The follow-up plan (P1–P6) is in the plan doc.
+  - **Follow-up, 2026-11-27 (P1, P3 landed; P2 skipped by its own rule; P6
+    parked).** P3: `run_movie` prints the tail's EXR vs grade+PNG
+    worker-seconds. P1: the grade's image-space stages (bloom reduce/expand/
+    blur, the local-tone surround, the flux sort, the tonemap pack) run
+    row-parallel on rayon, bit-identical to the serial code — a frozen serial
+    oracle (`grade/src/serial_oracle.rs`) pins it to the bit, and the retained
+    frames regrade byte-identical (0 of 193 frames differ on two FULL movies).
+    Single-frame grade 0.89 s → 0.39 s; long movies unchanged within noise
+    (the frame pool already filled the cores). P2 (`--no-exr`) not built: the
+    EXR write is 3–6 % of the tail, under the 20 % bar. P6 (skip black splats)
+    is RGB bit-identical but NOT alpha-identical — the splat shader accumulates
+    coverage into A even for zero emission — so it changes the retained EXRs'
+    alpha (nothing reads it); parked for a user call, as are P1b and P5.
 
 ## Validation strategy
 

@@ -123,6 +123,63 @@ Each step is self-contained, TDD where there is code, with the gate and the
 expected number written down so the executor can tell done from not-done.
 Do them in order; none needs a design decision.
 
+### Status, 2026-11-27 — P1 + P3 landed, P2 skipped, P6 parked
+
+Measured on the same box, release, every run at below-normal priority, A/B
+pairs alternated back to back (only the deltas are meaningful). The 193-frame
+runs re-render the 25 retained S0 snapshots (`--reuse-snapshots`) under the
+baked `spiral` preset and under `lookdev\v1_nohalo_cap6.toml` (the local-tone
+look: bloom + local 2/32).
+
+| measurement | before | after P1 |
+| --- | --- | --- |
+| single-frame regrade, bloom + local tone (`frame_00150.exr`) | 0.89 s | **0.39 s** |
+| single-frame regrade, bloom only | 0.47 s | 0.37 s |
+| single-frame regrade, neither (EXR read + tonemap + deflate + process) | 0.31 s | 0.30 s |
+| 193 frames, baked `spiral` (mean of 3) | 8.7 s | 8.3 s |
+| 193 frames, local-tone look (mean of 3) | 15.2 s | 15.0 s |
+
+(The 193-frame `spiral` movie is now ~8 s, not the 57 s recorded above — that
+figure was taken on a busier box; the same binary re-measured idle gives 8 s.)
+
+- **P3 landed** (`a4641cb`). The tail split, first reading: EXR write 5–7
+  worker-s against 108–215 worker-s of grade+PNG over 193 frames — **3–6 %**.
+- **P2 skipped** by its own rule (EXR < 20 % of the tail). The disk-space
+  argument (≈ 8 MB of EXR per 720p frame) is real but not a speed one; build
+  `--no-exr` when a run is short of disk, not before.
+- **P1 landed** (`428d2d4` oracle, `6ad694b` implementation). Besides the two
+  blurs, `reduce`/`expand`, the up-add and mix loops, the flux sort
+  (`par_sort_unstable_by(total_cmp)` gives the identical sorted vector; the f64
+  sum stays serial) and the tonemap pack are row-parallel. No honest red test
+  existed — an oracle copied from the serial code passes against the serial
+  code — so the oracle went in first as a characterization gate, mutation-
+  checked (reversing the blur's tap order fails it). End to end: the 3
+  retained `ab\exr` frames regrade byte-identical to `ab\base\`, and both
+  193-frame movies give 0 differing PNGs against the pre-change binary. Long
+  movies did not slow down: the 15 frame workers and the in-frame tasks share
+  rayon's global pool; nothing on the render thread uses rayon.
+- **What the tail is now.** In long movies the cores were already full, so P1
+  moved nothing there; the cost that remains is the *work*: the local-tone
+  look spends ~1.1 worker-s/frame against ~0.6 for the spiral (bloom only),
+  i.e. local tone is ~45 % of a local-tone movie's tail. That is P1b's target
+  (~15 s → ~9 s on this 193-frame movie, an estimate). In a single frame P1
+  already made local tone nearly free (0.02 s), so P1b only pays on long
+  movies.
+- **P6 parked — the premise was half wrong.** Dropping zero-emission splats
+  at upload keeps RGB bit-identical (0 of 193 frames differ, ~4 % faster on
+  the spiral, 3/3 runs), but the splat fragment shader writes `vec4(emissive ·
+  g, g)` — it accumulates the kernel *coverage* `g` into alpha whether or not
+  the splat emits. So a black splat is not a no-op in A, and P6 changes the
+  alpha channel of every retained EXR (the gate written for it,
+  `black_rows_do_not_change_*`, fails on the old code in A only). Nothing in
+  the pipeline reads A (grade drops it), and coverage of invisible particles
+  is arguably wrong anyway, but it is an output change → user's call. The
+  red and green `render.rs` and the GPU gate `render/tests/black_splats.rs`
+  are kept in `W:\temp\claude\movie-speed\p6\` until decided (a scratch
+  location — if it is gone, re-derive from the description above: a
+  `gpu_splats(frame)` filter on `emissive != 0` replacing the inline map in
+  `render_frame_with_gas`, the gate comparing RGB only).
+
 ### P1 — Parallelise the local-tone and bloom blurs inside one frame
 
 **Why.** The pool spreads *frames* across cores; a single frame is still

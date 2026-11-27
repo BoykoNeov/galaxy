@@ -14,7 +14,9 @@
 //!   the halo mass and nothing from the other disk particles.
 
 use galaxy_core::{DVec3, Progenitor, State};
-use galaxy_xtask::isolated_disk::{halo_only_accelerations, radial_force_ratio, HaloProfile};
+use galaxy_xtask::isolated_disk::{
+    halo_only_accelerations, radial_force_ratio, spheroid_accelerations, HaloProfile,
+};
 use galaxy_xtask::G;
 
 // --- HaloProfile --------------------------------------------------------------
@@ -172,4 +174,54 @@ fn halo_only_pull_is_the_softened_pull_of_the_halo_mass_alone() {
     }
     // The halo particle itself feels nothing: the only other mass is massless.
     assert!(acc[0].length() < 1e-14, "halo self-pull {:?}", acc[0]);
+}
+
+#[test]
+fn spheroid_pull_counts_the_halo_and_the_bulge_but_not_the_disk() {
+    // S0c: the centre-resolution probe must see the BULGE's cusp too. A halo particle
+    // (tag 0) and a bulge particle (tag 2) are massive; the disk particles (tag 1)
+    // are massless targets. Each disk particle must feel exactly the two softened
+    // point masses, and nothing from the other disk particles.
+    let eps = 0.05;
+    let (m_halo, m_bulge) = (2.0, 0.7);
+    let x_bulge = DVec3::new(0.1, -0.2, 0.05);
+    let pos = vec![
+        DVec3::ZERO,
+        DVec3::new(1.0, 0.0, 0.0),
+        DVec3::new(0.0, 1.2, 0.0),
+        x_bulge,
+        DVec3::new(0.9, 0.1, -0.4),
+    ];
+    let mut state = State::from_phase_space(
+        pos.clone(),
+        vec![DVec3::ZERO; 5],
+        vec![m_halo, 0.5, 0.5, m_bulge, 0.5],
+    );
+    state.progenitor = vec![
+        Progenitor(0),
+        Progenitor(1),
+        Progenitor(1),
+        Progenitor(2),
+        Progenitor(1),
+    ];
+    let before = state.clone();
+
+    let acc = spheroid_accelerations(&state, eps);
+    assert_eq!(acc.len(), 5);
+    assert_eq!(state, before, "the probe must not modify the state");
+    let pull = |x: DVec3, src: DVec3, m: f64| {
+        let d = src - x;
+        d * (G * m / (d.length_squared() + eps * eps).powf(1.5))
+    };
+    for i in [1, 2, 4] {
+        let want = pull(pos[i], DVec3::ZERO, m_halo) + pull(pos[i], x_bulge, m_bulge);
+        assert!(
+            (acc[i] - want).length() <= 1e-12 * want.length(),
+            "disk particle {i}: got {:?}, want {want:?}",
+            acc[i]
+        );
+    }
+    // The bulge particle feels the halo only (no self-pull, disk massless).
+    let want = pull(x_bulge, DVec3::ZERO, m_halo);
+    assert!((acc[3] - want).length() <= 1e-12 * want.length());
 }

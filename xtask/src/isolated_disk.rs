@@ -105,12 +105,20 @@ pub fn radial_force_ratio(
         .collect()
 }
 
-/// Barnes-Hut accelerations on EVERY particle of `state` as if only the halo
-/// (`Progenitor(0)`) had mass: the disk particles become massless test points that
-/// feel the halo and pull on nothing. This isolates the live halo's force at the
-/// disk positions — the S0b cusp-resolution probe — from the disk's own gravity
-/// (whose spherical approximation in the IC rotation curve is a separate, shared
-/// bias). `state` is not modified.
+/// Barnes-Hut accelerations on EVERY particle of `state` as if only the
+/// spheroid — halo (`Progenitor(0)`) and bulge (`Progenitor(2)`, S0c) — had mass:
+/// the disk particles become massless test points that feel the spheroid and pull
+/// on nothing. This isolates the spherical pull the disk IC's rotation curve is
+/// built on (whose disk part is a separate, shared spherical-approximation bias)
+/// at the disk and bulge positions — the S0b/S0c centre-resolution probe.
+/// `state` is not modified.
+pub fn spheroid_accelerations(_state: &State, _eps: f64) -> Vec<DVec3> {
+    todo!()
+}
+
+/// Barnes-Hut accelerations on EVERY particle as if only the halo
+/// (`Progenitor(0)`) had mass. See [`spheroid_accelerations`] for the S0c
+/// generalisation that also keeps the bulge massive.
 pub fn halo_only_accelerations(state: &State, eps: f64) -> Vec<DVec3> {
     use galaxy_core::{ForceSolver, Progenitor};
     let mut probe = state.clone();

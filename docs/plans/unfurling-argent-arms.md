@@ -503,6 +503,53 @@ palette) and S3 builds on it. **Bar halved, arms < 5/8** → the bulge
 over-stabilised; the arms need a cooler or heavier disk, or gas. **Bar not
 halved** → a heavier bulge (M_b 0.2) is the one follow-up worth a run, then gas.
 
+### S0c RESULT (2026-11-27): NO-GO on the line fixed in advance — and what the bulge did instead
+
+Runs (120k + 9612 bulge stars, ε = 0.01, 6 rotations, 25 snapshots), all under
+`W:\temp\claude\denser-centre\`: `bulge_120k\` and the matched control
+`control_eps010\`; readouts `*_detail.txt` (`arm-strength --rmax 1.746 --detail
+25 --energy --eps 0.01`), verdicts `*_gate2.txt`, bulge radii `bulge_120k_radii.txt`,
+face-on montage `faceon_bulge.png` (rows: control, bulge; t = 0, 12, 14, 24, 26,
+40, 48).
+
+| run | snapshots with arms | late (t ≥ 34) mean BAR | late arms | max \|ΔE/E\| |
+| --- | --- | --- | --- | --- |
+| S0 baseline, ε = 0.02 | 5/25 | 9.54 | 3/8 | — |
+| **matched control, ε = 0.01** | 1/25 | **12.84** | 0/8 | 5.8e-4 |
+| **bulge, ε = 0.01** | **11/25** | **18.75** | 3/8 | 9.1e-4 |
+
+**Verdict: NO-GO.** The line was late BAR ≤ half the control (≤ 6.42; ≤ 4.8 against
+S0's 9.54) AND arms ≥ 5/8. The bulge did not halve the bar — the late bar is
+1.46× the control's (2.0× S0's) and still rising at the end (26.8 vs 15.1 at
+t = 48). Halving ε alone already moved the bulge-free bar 9.54 → 12.84.
+
+**What the bulge did instead (not a soft GO — recorded because the line does not
+see it):**
+- *Early it does hold the bar down* — BAR 4.4 vs 5.8 at t = 8, 6.3 vs 9.4 at
+  t = 10 — but only for ~1.5 rotations.
+- *Late the bar is SHORTER but stronger at its centre.* The bulge run's bar
+  ends at R ≈ 0.22–0.36 all run; the control's grows to 0.65–0.80 by t = 42.
+- *The arms are far better.* Arms in 11/25 snapshots vs 1/25, spanning
+  R = 0.36–1.24 with trailing winding down to W = −2.95 rad, peaks 15–23× the
+  noise floor (control: ≤ 10×). They RECUR, in three episodes (t ≈ 10–16, 22–28,
+  38–42), instead of S0b's single phase. The face-on montage shows a clean
+  two-armed, wound spiral at t = 12–14 — the clearest spiral this project has
+  produced — and an S-shaped bar-plus-arms at t = 24–26; both runs end barred.
+
+**Validity lines.** Centre probe and timestep A/B pass (above). Energy passes in
+both runs: the drift is one step of −9.1e-4 (bulge) / −5.8e-4 (control) in the
+first quarter rotation — the halo contraction (H13) — then relaxes back toward 0;
+it does not grow. *Bulge size over the full run:* the ≤ 10% line was scoped to the
+one-rotation check, where it passed (−9.6%). Over six rotations the bulge r50 dips
+to −14.7% (t = 26) and ends at −12.8%. All of it happens by t = 2 (H13); from t = 2
+on it holds 0.192–0.204 (±3%). A tighter bulge would, if anything, fight the bar
+harder, so this does not explain the NO-GO.
+
+**Next lever: a user call.** The pre-registered follow-up (a heavier bulge,
+M_b 0.2) assumed a bulge weakens the bar; here the late bar grew stronger, which
+undercuts that reasoning. The candidates are a heavier bulge, gas, the H13 halo
+fix, or a showcase render of the arm-rich bulge run.
+
 ---
 
 ## Milestones after the gate

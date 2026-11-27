@@ -135,6 +135,15 @@ R = 0.218 went 9.5 → **31.8× the floor**, grew to ~2R_d, and mean σ_R at t =
 0.233 → **0.342**. That supports reading (b): when the structure grows stronger,
 the disk heats more. It goes through a clean two-armed spiral at t ≈ 10–14 first.
 
+**Fifth arm, 2026-11-27 — a hot bulge does not hold the bar down for long**
+(`plans/unfurling-argent-arms.md` S0c). A 0.1-mass Hernquist bulge (a = 0.1) in
+the total potential, against a matched bulge-free control at the same ε = 0.01.
+Halving ε alone moved the late bar 9.5 → 12.8× the floor. With the bulge it is
+**18.8×** — the bar is held down for ~1.5 rotations, then grows shorter but
+stronger than the control's. Mean σ_R at t = 48: 0.238 control, **0.287** bulge
+(from 0.143 / 0.135). Again, a stronger centre structure heats the disk more. But
+the arms in between are far stronger and recur (11/25 snapshots vs 1/25).
+
 **Caveats pinned.**
 
 - `arm-strength` bins about the ORIGIN and never recentres. That is safe here:
@@ -302,6 +311,11 @@ the disk heats more. It goes through a clean two-armed spiral at t ≈ 10–14 f
   shipped `spiral` look shows it plainly from reused snapshots. It is a phase,
   not a steady state: by 3 rotations it is a ring + bar and by 6 a long bar. So
   amplitude, not the look, was what kept the arms invisible.
+- **2026-11-27 — a hot bulge makes the arms recur.** With a 0.1-mass bulge
+  (`unfurling-argent-arms.md` S0c) the arms show in 11/25 snapshots, in three
+  episodes (t ≈ 10–16, 22–28, 38–42), 15–23× the noise floor, wound and trailing;
+  the clearest spiral yet is at t = 12–14. It still ends barred (NO-GO on the
+  bar). Not yet rendered through the movie pipeline.
 
 ## H13 — The live halo starts out of equilibrium with the disk — OPEN, measured
 

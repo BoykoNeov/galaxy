@@ -17,7 +17,7 @@
 
 use serde::Deserialize;
 
-use galaxy_core::{Species, State};
+use galaxy_core::{Progenitor, Species, State};
 use galaxy_grade::LocalToneConfig;
 use galaxy_ic::{
     DiskCollision, ExponentialDisk, Nfw, NfwCollision, Orientation, Plummer, SphericalHalo,
@@ -133,14 +133,17 @@ pub enum ModelSpec {
     /// companion, no `[orbit]` (S1, unfurling-argent-arms). The scenario kind for
     /// a self-gravitating disk that grows its own spiral arms, which S0 measured
     /// as a GO before this existed. Two progenitors (halo 0, disk 1), so the
-    /// palette/ramp length rule halves. Gas-free in v1: gas is S3's subject and
-    /// arrives with its own tests (a gas-rich single disk would silently touch
-    /// four `disk-plummer`-shaped predicates — `[look.gas]`-iff-gas,
-    /// SF-needs-gas, `sound_speed`/`gas_look` gating, and the gas progenitor tag
-    /// against a 2-entry palette).
+    /// palette/ramp length rule halves.
+    ///
+    /// Optionally gas-rich (S3): an isothermal SPH layer splitting the disk mass,
+    /// so dense gas in the arms can form stars. Gas adds a THIRD progenitor — the
+    /// IC's body-frame gas tag 4 is re-tagged to 2 at build time, and a formed star
+    /// keeps that tag, so the palette is [halo, disk, gas-born stars].
     DiskPlummerSingle {
         galaxy: DiskGalaxySpec<PlummerSpec>,
         counts: Counts<SingleDiskCounts>,
+        /// The gas layer, or `None` for the purely stellar S1 disk.
+        gas: Option<GasSpec>,
     },
     /// Two truncated-NFW halos, no disks (`NfwCollision`) — spherical, so no
     /// spin-orbit orientation exists.
@@ -149,6 +152,20 @@ pub enum ModelSpec {
         galaxy2: NfwSpec,
         counts: Counts<MergerCounts>,
     },
+}
+
+impl ModelSpec {
+    /// The model's gas layer, whichever kind carries it — the ONE place that
+    /// answers "is this model gas-rich", so the gas-gated knobs (`[look.gas]`, SF,
+    /// Balsara, the adiabatic EOS) cannot drift between kinds.
+    pub fn gas(&self) -> Option<&GasSpec> {
+        match self {
+            ModelSpec::DiskPlummer { gas, .. } | ModelSpec::DiskPlummerSingle { gas, .. } => {
+                gas.as_ref()
+            }
+            ModelSpec::DiskNfw { .. } | ModelSpec::NfwMerger { .. } => None,
+        }
+    }
 }
 
 /// One disk galaxy: the exponential-disk parameters, its halo, and its Toomre
@@ -733,9 +750,9 @@ struct ModelTable {
     #[serde(default)]
     galaxy2: Option<toml::Value>,
     counts: toml::Value,
-    /// Optional isothermal gas component. v1 supports it on `disk-plummer` only;
-    /// the other kinds reject it (the IC supports NFW-halo gas too, but the
-    /// pipeline demo is a Plummer merger — kept minimal).
+    /// Optional isothermal gas component, on `disk-plummer` and (S3)
+    /// `disk-plummer-single`; the NFW kinds reject it (the IC supports NFW-halo
+    /// gas too, but no scenario needs it — kept minimal).
     #[serde(default)]
     gas: Option<toml::Value>,
 }
@@ -786,12 +803,13 @@ impl TryFrom<ModelTable> for ModelSpec {
         fn field<T: serde::de::DeserializeOwned>(v: toml::Value, what: &str) -> Result<T, String> {
             v.try_into().map_err(|e| format!("model {what}: {e}"))
         }
-        // Gas is a `disk-plummer`-only knob in v1: reject it up front for the
-        // other kinds so a stray `[model.gas]` fails loud, not silently ignored.
+        // Gas is a Plummer-disk knob: reject it up front for the other kinds so a
+        // stray `[model.gas]` fails loud, not silently ignored.
         let no_gas_for = |kind: &str, gas: &Option<toml::Value>| -> Result<(), String> {
             if gas.is_some() {
                 Err(format!(
-                    "model kind `{kind}` takes no `[model.gas]` (gas is disk-plummer-only in v1)"
+                    "model kind `{kind}` takes no `[model.gas]` (gas is supported on \
+                     disk-plummer and disk-plummer-single only)"
                 ))
             } else {
                 Ok(())
@@ -807,14 +825,14 @@ impl TryFrom<ModelTable> for ModelSpec {
                     gas: t.gas.map(|v| field(v, "gas")).transpose()?,
                 })
             }
-            // S1 (unfurling-argent-arms): the single-galaxy kind. Gas-free in v1 —
-            // gas on ONE disk is S3's subject and arrives with its own gates.
+            // S1 (unfurling-argent-arms): the single-galaxy kind, optionally
+            // gas-rich since S3.
             "disk-plummer-single" => {
-                no_gas_for("disk-plummer-single", &t.gas)?;
                 let g = t.single_galaxy("disk-plummer-single")?;
                 Ok(ModelSpec::DiskPlummerSingle {
                     galaxy: field(g, "galaxy")?,
                     counts: field(t.counts, "counts")?,
+                    gas: t.gas.map(|v| field(v, "gas")).transpose()?,
                 })
             }
             "disk-nfw" => {
@@ -987,30 +1005,16 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
                     disk.check_gas(gas.fraction, gas.sound_speed)
                         .map_err(|e| format!("{which} gas: {e}"))?;
                 }
-                // Adiabatic EOS (H5-C): γ must exceed 1 (the ideal-gas index; γ ≤ 1
-                // gives a non-physical / non-positive `(γ−1)` pressure coefficient and
-                // a degenerate `u = c_s²/(γ−1)`). `u_floor`, when set, must be a finite
-                // `≥ 0` energy.
-                if let Some(g) = gas.gamma {
-                    if !(g.is_finite() && g > 1.0) {
-                        return Err(format!(
-                            "gas gamma must be a finite number > 1 (ideal-gas adiabatic \
-                             index), got {g}"
-                        ));
-                    }
-                }
-                if let Some(uf) = gas.u_floor {
-                    if !(uf.is_finite() && uf >= 0.0) {
-                        return Err(format!(
-                            "gas u_floor must be a finite number >= 0, got {uf}"
-                        ));
-                    }
-                }
+                validate_gas_eos(gas)?;
             }
             // gas is not a splat, so the palette stays 4 stellar progenitors
             (4, true)
         }
-        ModelSpec::DiskPlummerSingle { galaxy, counts } => {
+        ModelSpec::DiskPlummerSingle {
+            galaxy,
+            counts,
+            gas,
+        } => {
             validate_disk(galaxy, "galaxy")?;
             positive(galaxy.halo.mass, "galaxy halo mass")?;
             positive(galaxy.halo.scale, "galaxy halo scale")?;
@@ -1049,10 +1053,44 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
             } else {
                 validate_counts(&[("halo", counts.full.halo, counts.quick.halo)])?;
             }
-            // TWO progenitors either way. The halo is a model the disk orbits in, not
-            // a population that stopped existing, and disk particles keep
-            // `Progenitor(1)` — so palette index 1 must still be there.
-            (2, false) // halo 0, disk 1
+            // Gas (S3). Counts and the IC's admissibility rule (fraction in (0,1),
+            // c_s > 0, min Q_gas >= 1) as readable errors, like the pair kind; plus
+            // the two rules a single disk adds:
+            //  * gas counts on a gas-free model are a dead knob, refused;
+            //  * gas + rigid halo is refused: the SPH composite is not wrapped in
+            //    the external field, so the run would silently drop the halo.
+            match gas {
+                None => {
+                    if counts.full.gas != 0 || counts.quick.gas != 0 {
+                        return Err("counts.gas is set but the model has no gas — a dead \
+                                    knob (add [model.gas], or remove the gas counts)"
+                            .into());
+                    }
+                }
+                Some(gas) => {
+                    validate_counts(&[("gas", counts.full.gas, counts.quick.gas)])?;
+                    if galaxy.halo.rigid {
+                        return Err("a rigid halo cannot carry gas: the SPH composite is \
+                                    not wrapped in the external field, so the run would \
+                                    silently drop the halo"
+                            .into());
+                    }
+                    let disk =
+                        disk_galaxy(galaxy, Plummer::new(G, galaxy.halo.mass, galaxy.halo.scale));
+                    disk.check_gas(gas.fraction, gas.sound_speed)
+                        .map_err(|e| format!("galaxy gas: {e}"))?;
+                    validate_gas_eos(gas)?;
+                }
+            }
+            // The halo is a model the disk orbits in, not a population that stopped
+            // existing, and disk particles keep `Progenitor(1)` — so palette index 1
+            // must still be there. Gas adds progenitor 2 (re-tagged from the IC's
+            // body-frame 4 at build): formed stars keep it, so the palette covers it.
+            if gas.is_some() {
+                (3, false) // halo 0, disk 1, gas + gas-born stars 2
+            } else {
+                (2, false) // halo 0, disk 1
+            }
         }
         ModelSpec::DiskNfw {
             galaxy1,
@@ -1220,7 +1258,7 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
     // `[model.gas]` — a `[look.gas]` on a gas-free model renders nothing (a dead
     // knob), so it fails loud rather than being silently ignored. When present,
     // its rates must be finite and non-negative (opacity 0 = emission-only is OK).
-    let model_has_gas = matches!(&s.model, ModelSpec::DiskPlummer { gas: Some(_), .. });
+    let model_has_gas = s.model.gas().is_some();
     match (&s.look.gas, model_has_gas) {
         (Some(_), false) => {
             return Err(
@@ -1540,6 +1578,28 @@ fn no_rigid_halo(rigid: bool, kind: &str, which: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Adiabatic EOS knobs (H5-C), shared by every gas-rich kind: γ must exceed 1 (the
+/// ideal-gas index; γ ≤ 1 gives a non-physical / non-positive `(γ−1)` pressure
+/// coefficient and a degenerate `u = c_s²/(γ−1)`). `u_floor`, when set, must be a
+/// finite `≥ 0` energy.
+fn validate_gas_eos(gas: &GasSpec) -> Result<(), String> {
+    if let Some(g) = gas.gamma {
+        if !(g.is_finite() && g > 1.0) {
+            return Err(format!(
+                "gas gamma must be a finite number > 1 (ideal-gas adiabatic index), got {g}"
+            ));
+        }
+    }
+    if let Some(uf) = gas.u_floor {
+        if !(uf.is_finite() && uf >= 0.0) {
+            return Err(format!(
+                "gas u_floor must be a finite number >= 0, got {uf}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_counts(counts: &[(&str, usize, usize)]) -> Result<(), String> {
     for (what, full, quick) in counts {
         if *full == 0 || *quick == 0 {
@@ -1796,16 +1856,39 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
         // S1 (unfurling-argent-arms): ONE disk in ONE live halo, driving the
         // `ExponentialDisk` IC directly — no `DiskCollision`, no orbit, no
         // orientation (there is no orbital plane to be oriented against).
-        ModelSpec::DiskPlummerSingle { galaxy, counts } => {
+        ModelSpec::DiskPlummerSingle {
+            galaxy,
+            counts,
+            gas,
+        } => {
             let c = if quick { counts.quick } else { counts.full };
             let halo = Plummer::new(G, galaxy.halo.mass, galaxy.halo.scale);
-            let disk = disk_galaxy(galaxy, halo);
-            let state = disk.sample(c.halo, c.disk, spec.seed);
-            // The brightness unit is the disk particle mass, as for the pair kinds:
-            // disk flux is set by disk MASS, not by how finely it is sampled.
-            let unit_mass = galaxy.disk_mass / c.disk as f64;
-            let info = single_disk_info(&state, &c, unit_mass, galaxy, &disk, &spec.sim);
-            (state, unit_mass, info, None)
+            match gas {
+                None => {
+                    let disk = disk_galaxy(galaxy, halo);
+                    let state = disk.sample(c.halo, c.disk, spec.seed);
+                    // The brightness unit is the disk particle mass, as for the pair
+                    // kinds: disk flux is set by disk MASS, not by how finely it is
+                    // sampled.
+                    let unit_mass = galaxy.disk_mass / c.disk as f64;
+                    let info = single_disk_info(&state, &c, unit_mass, galaxy, &disk, &spec.sim);
+                    (state, unit_mass, info, None)
+                }
+                // S3: gas splits the disk mass. The IC's stellar draw is bit-identical
+                // to the gas-free one at the same seed; only the star masses shrink.
+                Some(gas) => {
+                    let disk = disk_galaxy(galaxy, halo).with_gas(gas.fraction, gas.sound_speed);
+                    let mut state = disk.sample_gas(c.halo, c.disk, c.gas, spec.seed);
+                    retag_single_disk_gas(&mut state);
+                    // The brightness unit is the STELLAR particle mass (the pair
+                    // kind's rule): gas took `fraction` of the disk mass.
+                    let unit_mass = (1.0 - gas.fraction) * galaxy.disk_mass / c.disk as f64;
+                    let info = single_disk_info(&state, &c, unit_mass, galaxy, &disk, &spec.sim);
+                    // The ONE c_s: baked into the IC's pressure equilibrium here and
+                    // handed to the solver's HydroParams in `run_movie`.
+                    (state, unit_mass, info, Some(gas.sound_speed))
+                }
+            }
         }
         ModelSpec::NfwMerger {
             galaxy1,
@@ -1849,16 +1932,13 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
         }
         _ => None,
     };
-    let balsara = match &spec.model {
-        ModelSpec::DiskPlummer { gas: Some(gas), .. } => gas.balsara,
-        _ => false,
-    };
+    let balsara = spec.model.gas().is_some_and(|gas| gas.balsara);
 
-    // Adiabatic gas EOS ([model.gas].gamma, H5-C): only a `disk-plummer` with a
+    // Adiabatic gas EOS ([model.gas].gamma, H5-C): only a model with a
     // `[model.gas]` table can be adiabatic; every other model is isothermal/gas-free.
-    let (gamma, u_floor) = match &spec.model {
-        ModelSpec::DiskPlummer { gas: Some(gas), .. } => (gas.gamma, gas.u_floor.unwrap_or(0.0)),
-        _ => (None, 0.0),
+    let (gamma, u_floor) = match spec.model.gas() {
+        Some(gas) => (gas.gamma, gas.u_floor.unwrap_or(0.0)),
+        None => (None, 0.0),
     };
     // Seed each gas particle's internal energy so the t=0 pressure `(γ−1)ρu`
     // equals the isothermal equilibrium `c_s²ρ` the sampler baked ⇒ `u = c_s²/(γ−1)`.
@@ -2123,6 +2203,20 @@ fn sample_disks_gas<H: SphericalHalo, S>(
     (state, stellar_particle_mass)
 }
 
+/// Re-tag a single disk's gas from the IC's body-frame `Progenitor(4)` to
+/// `Progenitor(2)` (S3), so the single kind's tags are dense: halo 0, stars 1,
+/// gas 2. A star formed from gas keeps its gas tag, so palette index 2 is the
+/// gas-born population's base color. (Tag 2 is also the S0c bulge's, but a bulge
+/// cannot carry gas — `ExponentialDisk::with_gas` refuses it — so they never meet.)
+fn retag_single_disk_gas(state: &mut State) {
+    for (p, k) in state.progenitor.iter_mut().zip(&state.kind) {
+        if *k == Species::Gas {
+            debug_assert_eq!(p.0, 4, "the single-disk IC tags gas Progenitor(4)");
+            *p = Progenitor(2);
+        }
+    }
+}
+
 /// The console readout for a single-galaxy scenario (S1). Quotes the run length in
 /// **rotations at R = 2R_d** as well as sim-time: that is the unit S0 measured
 /// everything in ("do the arms persist over ≥ 5 rotations?"), and it is the only
@@ -2147,8 +2241,13 @@ fn single_disk_info(
     } else {
         format!("halo {}", c.halo)
     };
+    let gas_word = if c.gas > 0 {
+        format!(" + gas {}", c.gas)
+    } else {
+        String::new()
+    };
     format!(
-        "IC: {} particles ({halo_word} + disk {}), disk particle mass \
+        "IC: {} particles ({halo_word} + disk {}{gas_word}), disk particle mass \
          {disk_particle_mass:.3e}; disk/halo = {:.2}, Q_0 = {}, eps={}; T={t_total:.0} = \
          {:.1} rotations at R={r_ref} (T_orb={t_orbit:.3}, {:.0} steps/rotation)",
         state.len(),
@@ -2876,7 +2975,7 @@ mod tests {
 
     /// The `spiral` preset's galaxy + counts, or a panic naming what it actually is.
     fn spiral_model(s: &ScenarioSpec) -> (&DiskGalaxySpec<PlummerSpec>, &Counts<SingleDiskCounts>) {
-        let ModelSpec::DiskPlummerSingle { galaxy, counts } = &s.model else {
+        let ModelSpec::DiskPlummerSingle { galaxy, counts, .. } = &s.model else {
             panic!(
                 "spiral must be a disk-plummer-single model, got {:?}",
                 s.model
@@ -3027,7 +3126,11 @@ opacity = 100.0
         let c = counts.quick;
         let s = build_scenario(&spec, true);
 
-        assert_eq!(s.state.len(), c.halo + c.disk + c.gas, "halo + stars + gas rows");
+        assert_eq!(
+            s.state.len(),
+            c.halo + c.disk + c.gas,
+            "halo + stars + gas rows"
+        );
         let n_gas = s.state.kind.iter().filter(|k| **k == Species::Gas).count();
         assert_eq!(n_gas, c.gas, "every declared gas particle is Species::Gas");
         // Tags: halo 0, stars 1, gas 2 — and nothing else (no stray body-frame 4).
@@ -3086,7 +3189,10 @@ seed = 7
         );
         let spec = parse_scenario_toml(&text).expect("gas + balsara + SF parses");
         let s = build_scenario(&spec, true);
-        assert!(s.balsara, "[model.gas].balsara must reach the solver on the single kind");
+        assert!(
+            s.balsara,
+            "[model.gas].balsara must reach the solver on the single kind"
+        );
         let sf = s.sf.expect("[physics.star_formation] threads through");
         assert_eq!((sf.rho_thresh, sf.efficiency, sf.seed), (0.3, 0.05, 7));
     }

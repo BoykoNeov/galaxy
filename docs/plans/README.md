@@ -28,7 +28,7 @@ milestone bullet.
 | `stellar-nursery-glow.md` | Color stars by ambient gas density | landed |
 | `tinted-octree-lanterns.md` | Adaptive light clustering + scatter tint | landed |
 | `umbral-lantern-lattice.md` | Per-light shadow volumes | landed |
-| `unfurling-argent-arms.md` | A big MW-like disk galaxy with blue spiral arms (S0–S4) | S0 GO, S1 + S2 landed; S0b (cuspy halo) NO-GO for the bar, but gives a visible two-armed spiral PHASE; S0c (hot bulge) NO-GO for the bar (late bar 1.5× the control) but the arms recur, 11/25 snapshots; **next lever (heavier bulge / gas / halo-equilibrium fix H13 / showcase render) awaits user call**; S3, S4 open |
+| `unfurling-argent-arms.md` | A big MW-like disk galaxy with blue spiral arms (S0–S4) | S0 GO, S1 + S2 landed; S0b (cuspy halo) NO-GO for the bar, but gives a visible two-armed spiral PHASE; S0c (hot bulge) NO-GO for the bar (late bar 1.5× the control) but the arms recur, 11/25 snapshots; showcase render of the bulge run done (temp, not a preset); **next lever (heavier bulge / gas / halo-equilibrium fix H13 / a bulge preset) awaits user call**; S3, S4 open |
 | `braided-frame-relay.md` | Movie-pipeline CPU tail (parallel frame sink, in-memory grade), shared render device (H10), the FULL spiral look (H12) — and the executable follow-up plan (P1–P6) | landed (P1, P3, P4, P5, P6); P2 skipped (EXR < 20 % of tail); **P1b awaits a user call** (changes the local-tone look) |
 | `anchored-argent-keel.md` | Scientific-hurdle sweep: kd-tree kNN, warm disk in a cusp, rigid external potential, Balsara switch — and the plan that follows from them | landed; **N1 + N2 landed and H2 measured over three arms** — halo resolution ruled out, the bar is the suspect, disk-N still open (`../HURDLES.md` H2) |
 

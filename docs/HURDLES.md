@@ -315,7 +315,9 @@ the arms in between are far stronger and recur (11/25 snapshots vs 1/25).
   (`unfurling-argent-arms.md` S0c) the arms show in 11/25 snapshots, in three
   episodes (t ≈ 10–16, 22–28, 38–42), 15–23× the noise floor, wound and trailing;
   the clearest spiral yet is at t = 12–14. It still ends barred (NO-GO on the
-  bar). Not yet rendered through the movie pipeline.
+  bar). Rendered from those snapshots (bulge as visible stars, exposure 0.03 →
+  0.01 because the bulge saturates the core): a bright bulge with faint wound
+  arms around it, readable at t = 10–16 and ~26.
 
 ## H13 — The live halo starts out of equilibrium with the disk — OPEN, measured
 

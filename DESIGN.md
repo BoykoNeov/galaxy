@@ -260,8 +260,9 @@ late-time positions — N-body is chaotic).
     while keeping `max_splat_px` at 2.0 (relaxing the cap only *defocused* the stars
     for no gain) and `REFINE_TOL` at 1e-2. Confirm-render gate: a QUICK movie through
     `run_movie` with the baked knob is **byte-identical** (481/481 frames) to the
-    approved `regrade --local 2` output. `radius` is resolution-literal (pixels; a
-    FULL 1080p render wants ~3× the QUICK value, like `max_splat_px`).
+    approved `regrade --local 2` output. `radius` is pixels *as seen at QUICK 360p*
+    and scales with the frame height like `max_splat_px` (braided-frame-relay P5:
+    FULL 720p blurs at 64 px); `regrade --local-radius` stays literal.
   - **Accuracy of the "tidal-tail" goal:** classic thin Toomre tails come from
     *rotating, dynamically cold disks* (coherent disk angular momentum, resonantly
     amplified in a prograde passage). The current IC samples two **isotropic,
@@ -2163,6 +2164,17 @@ late-time positions — N-body is chaotic).
     is RGB bit-identical but NOT alpha-identical — the splat shader accumulates
     coverage into A even for zero emission — so it changes the retained EXRs'
     alpha (nothing reads it); parked for a user call, as are P1b and P5.
+  - **P5 + P6 landed, 2026-11-27 (user's call: both output changes accepted).**
+    P6: `render_frame_with_gas` uploads only splats with non-zero emission
+    (`gpu_splats`); RGB bit-identical, EXR alpha now counts only visible
+    splats. P5: `[look] max_splat_px` and `[look.local_tone] radius` (declared
+    or default) are pixels at QUICK 360p, multiplied by
+    `resolution_scale(height) = height / 360` in `build_scenario` — exactly
+    ×1 at QUICK (QUICK output unchanged), ×2 at FULL 720p. **FULL output of
+    every preset that declares those knobs changes** (gasrich*: 4 px cap, 64 px
+    surround), which is the point; `spiral.toml` now says `1.5`, so its FULL
+    render is unchanged and its QUICK render draws 1.5 px. `regrade` stays
+    literal. Bloom is not scaled (its defaults were set at 720p).
 
 ## Validation strategy
 

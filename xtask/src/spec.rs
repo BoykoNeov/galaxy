@@ -30,8 +30,9 @@ use galaxy_renderprep::{
 use galaxy_sim::StarFormationConfig;
 
 use crate::{
-    DEFAULT_LOCAL_FLOOR, DEFAULT_LOCAL_RADIUS, DENSITY_K, DENSITY_STRENGTH, FRAME_H, FRAME_W, G,
-    PEAK_BRIGHTNESS, QUICK_H, QUICK_W, SIZE_MAX_FRAC, SIZE_MIN_FRAC, SUBFRAMES,
+    resolution_scale, DEFAULT_LOCAL_FLOOR, DEFAULT_LOCAL_RADIUS, DENSITY_K, DENSITY_STRENGTH,
+    FRAME_H, FRAME_W, G, PEAK_BRIGHTNESS, QUICK_H, QUICK_W, SIZE_MAX_FRAC, SIZE_MIN_FRAC,
+    SUBFRAMES,
 };
 
 /// A parsed, validated scenario description — everything a movie needs that is
@@ -478,8 +479,10 @@ pub struct LookSpec {
     /// (pinprick-starfield): world-sized splats balloon when the breathing rig
     /// zooms into a compact early scene — the cap keeps stars point-like at any
     /// zoom, flux-conserving (clamping down concentrates emission). Absent =
-    /// off = bit-identical to the uncapped M6g render. Pixel units are
-    /// resolution-literal: FULL 1080p wants ~3× the QUICK 360p value.
+    /// off = bit-identical to the uncapped M6g render. Pixels **as seen at QUICK
+    /// 360p** (braided-frame-relay P5): the build multiplies by
+    /// [`crate::resolution_scale`], so FULL 720p draws 2× this — the same look at
+    /// both resolutions.
     #[serde(default)]
     pub max_splat_px: Option<f32>,
     /// Optional linear exposure multiplier for the movie grade
@@ -549,16 +552,19 @@ pub struct AgeColoringSpec {
 /// (Gaussian surround σ, pixels) and `floor` (gain floor) default to the same
 /// values the `regrade --local` CLI uses ([`crate::DEFAULT_LOCAL_RADIUS`] /
 /// [`crate::DEFAULT_LOCAL_FLOOR`]), so `strength = k` alone reproduces
-/// `regrade --local k`. A declared `strength = 0` is a bit-exact no-op and is
+/// `regrade --local k` on QUICK frames. `regrade` takes `--local-radius`
+/// literally (it does not know which resolution the EXRs are), so on FULL 720p
+/// frames pass `--local-radius 64` to match the movie. A declared `strength = 0` is a bit-exact no-op and is
 /// rejected loud (absence already means "off").
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalToneSpec {
     /// Compression strength `k` in `g = 1/(1 + k·V)`. Must be finite and `> 0`.
     pub strength: f32,
-    /// Gaussian σ of the surround low-pass, in PIXELS. Resolution-literal (tuned
-    /// on QUICK 360p; a FULL 1080p render wants ~3× this, like `max_splat_px`).
-    /// Omitted ⇒ [`crate::DEFAULT_LOCAL_RADIUS`].
+    /// Gaussian σ of the surround low-pass, in pixels **as seen at QUICK 360p**
+    /// (braided-frame-relay P5): the build multiplies it — declared or the
+    /// default — by [`crate::resolution_scale`], like `max_splat_px`, so FULL
+    /// 720p blurs at 2× this. Omitted ⇒ [`crate::DEFAULT_LOCAL_RADIUS`].
     #[serde(default)]
     pub radius: Option<f32>,
     /// Gain floor `g_min ∈ [0, 1]` — the hardest the operator may darken a pixel,
@@ -1567,7 +1573,8 @@ pub struct Scenario {
     pub height: u32,
     pub frame_percentile: f32,
     /// Screen-space splat cap in pixels (pinprick-starfield), `None` = off —
-    /// the runtime form of [`LookSpec::max_splat_px`], mapped verbatim into
+    /// the runtime form of [`LookSpec::max_splat_px`], already scaled to this
+    /// frame's height ([`crate::resolution_scale`]), and mapped verbatim into
     /// `RenderConfig.max_splat_px` by the movie pipeline.
     pub max_splat_px: Option<f32>,
     /// Movie-grade exposure multiplier (`[look] exposure`), `None` = the
@@ -1606,7 +1613,8 @@ pub struct Scenario {
     pub shadow_bake: ShadowBake,
     /// Local (spatially-adaptive) tone compression baked into the movie grade
     /// (`[look.local_tone]`, render-more-controls), `None` = off. The runtime form
-    /// of [`LookSpec::local_tone`]: the movie pipeline drops it verbatim into
+    /// of [`LookSpec::local_tone`], its `radius` already scaled to this frame's
+    /// height ([`crate::resolution_scale`]): the movie pipeline drops it verbatim into
     /// `galaxy_grade::GradeConfig::local`, so the shipped movie carries the same
     /// local tonemap the `regrade --local` A/B settled on — no separate regrade
     /// pass. A grade type (not a render one), so it lives directly on the
@@ -1867,6 +1875,9 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
     } else {
         (FRAME_W, FRAME_H)
     };
+    // Pixel-sized look knobs are written at the QUICK 360p reference
+    // (braided-frame-relay P5): exactly ×1.0 at QUICK, ×2.0 at FULL 720p.
+    let px_scale = resolution_scale(height);
     let snapshot_every = if quick {
         spec.sim
             .snapshot_every_quick
@@ -1917,7 +1928,7 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
         width,
         height,
         frame_percentile: spec.look.frame_percentile,
-        max_splat_px: spec.look.max_splat_px,
+        max_splat_px: spec.look.max_splat_px.map(|cap| cap * px_scale),
         exposure: spec.look.exposure,
         rig: match &spec.rig {
             RigSpec::Static => Rig::Static,
@@ -1982,10 +1993,12 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
         // `LocalToneConfig` the movie grade bakes, or `None` when omitted. Not
         // gas-gated (a whole-frame grade knob), so it resolves independently of
         // `sound_speed`. `radius`/`floor` default to the same constants the
-        // `regrade --local` CLI uses, so `strength = k` reproduces `--local k`.
+        // `regrade --local` CLI uses, so `strength = k` reproduces `--local k` on
+        // QUICK frames. The radius (declared or default) is a 360p pixel size and
+        // scales with the frame like `max_splat_px` (P5); regrade stays literal.
         local_tone: spec.look.local_tone.map(|lt| LocalToneConfig {
             strength: lt.strength,
-            radius: lt.radius.unwrap_or(DEFAULT_LOCAL_RADIUS),
+            radius: lt.radius.unwrap_or(DEFAULT_LOCAL_RADIUS) * px_scale,
             floor: lt.floor.unwrap_or(DEFAULT_LOCAL_FLOOR),
         }),
         // Block-adaptive timestep policy ([sim.adaptive], courant-quickening-cadence):

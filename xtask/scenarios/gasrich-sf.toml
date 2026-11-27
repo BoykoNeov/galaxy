@@ -128,8 +128,8 @@ splat_size = 0.12
 # bright but shrinks — a PARTIAL fix, not a cure; fully taming core saturation is
 # the deferred luminance/local-tonemap job). 2.0 shipped (best of the A/B: 3.0
 # washed the approach cores; 1.5 edged into a clinical pinprick field). HALF-extent
-# in pixels, resolution-LITERAL: tuned on QUICK 360p; a FULL 1080p render wants ~3x
-# this value. Remove the knob to restore the uncapped M6g behavior bit-for-bit.
+# in pixels as seen at QUICK 360p (tuned there); the build scales it with the frame
+# height, so FULL 720p draws 2x (braided-frame-relay P5). Remove the knob to restore the uncapped M6g behavior bit-for-bit.
 max_splat_px = 2.0
 frame_percentile = 0.92 # tighter than `disk` — keep the frame on the gassy cores
 # progenitor palette: halo1 (dim warm), disk1 (warm), halo2 (dim cool), disk2 (cool).
@@ -213,9 +213,9 @@ shadow_bake = "dda"
 # frame A/B viewer (M:\claud_projects\temp\render_tune_ab) settled on strength 2.0
 # ("s2") over the ship/cap-relaxed/TOL-relaxed alternatives — the cap-relaxed ones
 # DEFOCUSED the stars (wider splats, lower contrast) for no gain. `radius`/`floor`
-# left at the CLI defaults (32 px / 0.2) that s2 used. `radius` is resolution-
-# LITERAL (pixels, tuned on QUICK 360p; a FULL 1080p render wants ~3× it, like
-# `max_splat_px`). Remove this section to restore the pre-tonemap grade bit-for-bit.
+# left at the CLI defaults (32 px / 0.2) that s2 used. `radius` is pixels as seen
+# at QUICK 360p; the build scales it with the frame height like `max_splat_px`
+# (FULL 720p blurs at 64 px). Remove this section to restore the pre-tonemap grade bit-for-bit.
 [look.local_tone]
 strength = 2.0
 

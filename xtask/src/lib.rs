@@ -81,8 +81,7 @@ pub const DEFAULT_LOCAL_FLOOR: f32 = 0.2;
 /// Exactly `1.0` at [`QUICK_H`] (QUICK output is bit-identical to the literal
 /// reading) and exactly `2.0` at [`FRAME_H`].
 pub fn resolution_scale(height: u32) -> f32 {
-    let _ = height;
-    todo!("braided-frame-relay P5: height / QUICK_H")
+    height as f32 / QUICK_H as f32
 }
 
 /// Which M6e coloring mode a movie invocation asked for (`--color`). This is the

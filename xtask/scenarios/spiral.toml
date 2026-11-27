@@ -61,7 +61,9 @@
 #     is 244x over white anyway. Exposure does that job here.
 #   * max_splat_px = 3.0: the 2 px cap drew every particle as a separate dot, and
 #     a 10-40% arm modulation on ~4 px-spaced dots reads as shot noise; 3 px
-#     splats overlap into a field. (Resolution-LITERAL: this is a 720p value.)
+#     splats overlap into a field. Chosen at FULL 720p as 3 px; since P5 the file
+#     holds pixels at QUICK 360p (scaled x2 at FULL), so it is written 1.5 —
+#     FULL is unchanged, QUICK draws 1.5 px instead of the old literal 3.
 # WHAT THIS SHOWS, HONESTLY: a strong bar with faint, patchy trailing arms — the
 # face-on residual map of the disk particles (hist/resid_2400.png in the same temp
 # dir) shows the same thing, so the render is now faithful to the data. Sharp arms
@@ -106,7 +108,7 @@ eps = 0.02
 
 [look]
 splat_size = 0.12
-max_splat_px = 3.0     # see header: 3 px splats overlap into a field
+max_splat_px = 1.5     # see header: 3 px at FULL — splats overlap into a field
 exposure = 0.03        # see header: the bar is a bar, not a white sheet
 frame_percentile = 0.85 # reaches past the halo to hold the whole disk (see header)
 # Two progenitors, not four: halo (black — hidden) and disk (luminous).

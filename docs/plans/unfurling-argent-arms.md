@@ -421,6 +421,68 @@ phase); which to take is the user's call.
 
 ---
 
+## S0c — a hot stellar bulge (scope call 2026-11-27, everything below fixed BEFORE the run)
+
+**Ask.** After S0b the user chose the bulge: a hot, non-rotating ball of old stars
+at the centre, the classic bar suppressor (it raises the inner Lindblad resonance
+barrier and makes the centre dynamically hot).
+
+**Model.** S0's disk (40k, M_d 0.4, R_d 0.5, Q 1.2, ε 0.02, seed `0x00C0FFEE`) in
+S0's cored Plummer halo (a = 1, 80k), plus a **Hernquist bulge M_b = 0.1
+(B/D = 0.25), a = 0.1 (0.2 R_d)**. **Mass inside 2R_d is matched to the
+baseline** by lightening the halo to **M_h = 0.7662** (halo M(<1) 0.2709 + bulge
+M(<1) 0.0826 = the baseline halo's 0.3536), so v_c, T_orb, dt = 0.02003 and every
+snapshot time line up with S0. Halo positions are unchanged (the Plummer sampler
+uses mass fractions only); its velocities scale. Cost of matching, noted: a
+lighter halo can absorb less bar angular momentum.
+
+**IC design (`ExponentialDisk::with_bulge`).** The disk's v_c and κ include the
+bulge; bulge stars have the disk particles' mass, are tagged `Progenitor(2)`,
+come AFTER the disk, draw from their own PRNG stream and are recentred on their
+own, so halo + disk positions are bit-identical to the same disk without a bulge.
+Bulge velocities come from Eddington inversion of the bulge density in the
+**total** spherical potential (halo + bulge + the disk's spherical average, the
+same approximation the rotation curve already uses), so the bulge starts in
+equilibrium with everything, not just itself. Gated against the isotropic Jeans
+equation, an independent oracle. Rejected loud in v1: bulge + gas, and bulge in
+`DiskCollision` (tag 2 is the second galaxy's halo there).
+
+**Validity checks (pass lines fixed now):**
+
+- *Centre resolved.* The `--balance` probe, generalised: halo AND bulge massive,
+  measured at the disk + bulge particles against G(M_h + M_b)(<r)/r², in 10 bins
+  over r < 0.5. Pass: ≥ 0.9 in every bin centred at r ≥ 0.06 (3ε). 14% of the
+  bulge mass sits inside 3ε, so this is the check that can fail. On failure the
+  cheap probe chooses between ε = 0.01 (then re-measure dt) and a = 0.2.
+- *Timestep.* Total energy cannot see a mis-integrated core holding a few % of the
+  mass, so: one rotation at 400 vs 800 steps/rotation, comparing the bulge's 10 /
+  50 / 90% mass radii and the halo's 10% radius at t = T_orb. Pass: the two runs
+  agree within 3%, and the bulge's 50% radius moves ≤ 10% from t = 0.
+- Energy: |ΔE/E| ≤ 1e-3 and oscillating, as before.
+
+**Gate v2** (`W:\temp\claude\denser-centre\gate2.py`). S0b showed fixed arm bins
+plus a trailing sign let a long bar pass as arms. Per snapshot: BAR = A₂/floor at
+R = 0.218. If BAR ≥ 3 the bar extends outward while A/floor ≥ 3 and the phase stays
+within 0.35 rad of the R = 0.218 phase. Otherwise there is no bar and the arm
+search starts at R = 0.218. ARMS = the longest run of consecutive bins beyond the
+bar's end, up to R = 1.237, with A/floor ≥ 4. They count only if the run spans
+≥ 3 bins AND winds by W ≤ −0.6 rad (trailing). Verdicts on what exists already,
+recorded before the bulge run so the gate is calibrated on known answers:
+
+| run | snapshots with arms | late (t ≥ 34) mean BAR | late arms | reads as |
+| --- | --- | --- | --- | --- |
+| Plummer baseline (S0) | 5/25, scattered | 9.54 | 3/8 | bar + intermittent faint arms ✓ |
+| Hernquist (S0b) | 7/25, t = 10–18 | 31.76 | 0/8 | spiral phase, then a long bar ✓ |
+
+**GO line:** late mean BAR ≤ 4.8 (half of baseline) AND arms in ≥ 5/8 late
+snapshots. Readings fixed in advance: **GO** → a bulge preset (needs a third
+palette entry: tag 2 would wrap to the black halo colour on today's 2-entry
+palette) and S3 builds on it. **Bar halved, arms < 5/8** → the bulge
+over-stabilised; the arms need a cooler or heavier disk, or gas. **Bar not
+halved** → a heavier bulge (M_b 0.2) is the one follow-up worth a run, then gas.
+
+---
+
 ## Milestones after the gate
 
 Everything below is **contingent on S0**, and S0's result may reorder it.

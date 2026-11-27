@@ -22,7 +22,10 @@ use galaxy_xtask::G;
 #[test]
 fn halo_profile_parses_both_profiles() {
     assert_eq!("plummer".parse::<HaloProfile>(), Ok(HaloProfile::Plummer));
-    assert_eq!("hernquist".parse::<HaloProfile>(), Ok(HaloProfile::Hernquist));
+    assert_eq!(
+        "hernquist".parse::<HaloProfile>(),
+        Ok(HaloProfile::Hernquist)
+    );
 }
 
 #[test]
@@ -73,7 +76,10 @@ fn ratio_is_one_in_an_exact_point_mass_field() {
     assert_eq!(bins.len(), 4);
     assert_eq!(bins.iter().map(|b| b.count).sum::<usize>(), pos.len());
     for (i, b) in bins.iter().enumerate() {
-        assert!((b.r - (i as f64 + 0.5) * 0.5).abs() < 1e-12, "bin centre {b:?}");
+        assert!(
+            (b.r - (i as f64 + 0.5) * 0.5).abs() < 1e-12,
+            "bin centre {b:?}"
+        );
         assert!(b.count > 0, "fixture should fill every bin: {b:?}");
         assert!((b.ratio - 1.0).abs() < 1e-12, "bin {i}: {b:?}");
     }

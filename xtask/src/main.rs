@@ -77,7 +77,7 @@ use std::sync::Arc;
 
 use galaxy_core::{DVec3, ForceSolver, Species, State};
 use galaxy_grade::{grade_file, grade_to_png, BloomConfig, GradeConfig, ToneMap};
-use galaxy_ic::{ExponentialDisk, Plummer};
+use galaxy_ic::{ExponentialDisk, Hernquist, Plummer, SphericalHalo};
 use galaxy_render::camera::DEFAULT_MARGIN;
 use galaxy_render::{
     smooth_envelope, write_exr, Camera, CameraPath, HdrImage, RenderConfig, Renderer,
@@ -92,7 +92,10 @@ use galaxy_solvers::sph::{
 };
 use galaxy_solvers::BarnesHut;
 use galaxy_xtask::frame_sink::FrameSink;
-use galaxy_xtask::isolated_disk::{backend_from_flags, run_isolated_disk};
+use galaxy_xtask::isolated_disk::{
+    backend_from_flags, halo_only_accelerations, radial_force_ratio, run_isolated_disk,
+    DiskBackend, HaloProfile,
+};
 use galaxy_xtask::simulate::simulate_snapshots;
 use galaxy_xtask::spec::{
     build_scenario, parse_scenario_toml, preset, Rig, Scenario, ScenarioSpec,
@@ -1832,12 +1835,13 @@ fn report_grav_snapshot(
 ///
 /// Usage: `isolated-disk <out_dir> [--n-disk N] [--n-halo N] [--disk-mass M]
 /// [--halo-mass M] [--halo-scale A] [--scale-length RD] [--q Q] [--rotations R]
-/// [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S] [--gpu]`.
+/// [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S] [--gpu]
+/// [--rigid-halo] [--halo plummer|hernquist] [--balance]`.
 fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     const USAGE: &str = "usage: isolated-disk <out_dir> [--n-disk N] [--n-halo N] \
          [--disk-mass M] [--halo-mass M] [--halo-scale A] [--scale-length RD] [--q Q] \
          [--rotations R] [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S] \
-         [--gpu] [--rigid-halo]";
+         [--gpu] [--rigid-halo] [--halo plummer|hernquist] [--balance]";
     let mut out: Option<PathBuf> = None;
     let (mut n_disk, mut n_halo) = (20_000_usize, 40_000_usize);
     // A near-maximal disk: the arms' energy source. The shipped presets' 0.15 is
@@ -1860,6 +1864,13 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     // a rigid run and the retained live run differ ONLY in how the halo pulls — which
     // is exactly what separates numerical heating from self-heating by the arms.
     let mut rigid_halo = false;
+    // S0b (unfurling-argent-arms.md): the halo's density profile. `--halo-scale` is
+    // the profile's own scale radius, taken literally (the S0b run passes the
+    // Hernquist b = 0.6818 that matches the Plummer a = 1 mass inside R = 1).
+    let mut profile = HaloProfile::Plummer;
+    // S0b's cusp-resolution probe: print the live halo's pull at the disk particles
+    // against the analytic G M(<r)/r², then exit without running.
+    let mut balance = false;
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1890,6 +1901,8 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
             "--seed" => num!("--seed", seed),
             "--gpu" => use_gpu = true,
             "--rigid-halo" => rigid_halo = true,
+            "--halo" => profile = val("--halo")?.parse::<HaloProfile>()?,
+            "--balance" => balance = true,
             other if out.is_none() => out = Some(PathBuf::from(other)),
             other => return Err(format!("unexpected argument `{other}`\n{USAGE}").into()),
         }
@@ -1913,15 +1926,107 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         return Err("--n-disk and --snapshots must be non-zero".into());
     }
 
-    let halo = Plummer::new(G, halo_mass, halo_scale);
-    // Resolve the force backend BEFORE sampling: `--rigid-halo --gpu` and
-    // `--rigid-halo` alongside live halo particles are both rejected here, so a
-    // misconfigured run costs nothing instead of an hour of wrong snapshots.
-    let backend = backend_from_flags(use_gpu, rigid_halo.then_some(halo), n_halo)
-        .map_err(|e| format!("{e}\n{USAGE}"))?;
+    if rigid_halo && profile != HaloProfile::Plummer {
+        // The rigid backend is Plummer-only on purpose: `run` is the fixed-dt driver,
+        // and a cuspy rigid field has ρ → ∞ at the centre, so nothing would bound dt
+        // there (see `run_isolated_disk`).
+        return Err(format!("--rigid-halo supports only --halo plummer\n{USAGE}").into());
+    }
+    if balance && (rigid_halo || n_halo == 0) {
+        return Err(format!(
+            "--balance probes the LIVE halo's pull, so it needs halo particles \
+             (--n-halo > 0, no --rigid-halo)\n{USAGE}"
+        )
+        .into());
+    }
     let r_max = 4.0 * scale_length;
-    let disk = ExponentialDisk::new(disk_mass, scale_length, 0.1 * scale_length, r_max, halo)
-        .with_toomre_q(q);
+    let p = IsolatedDiskRun {
+        out,
+        n_disk,
+        n_halo,
+        disk_mass,
+        halo_mass,
+        halo_scale,
+        scale_length,
+        q,
+        rotations,
+        steps_per_rotation,
+        snapshots,
+        eps,
+        seed,
+        rigid_halo,
+        balance,
+    };
+    match profile {
+        HaloProfile::Plummer => {
+            let halo = Plummer::new(G, halo_mass, halo_scale);
+            // Resolve the force backend BEFORE sampling: `--rigid-halo --gpu` and
+            // `--rigid-halo` alongside live halo particles are both rejected here, so
+            // a misconfigured run costs nothing instead of an hour of wrong snapshots.
+            let backend = backend_from_flags(use_gpu, rigid_halo.then_some(halo), n_halo)
+                .map_err(|e| format!("{e}\n{USAGE}"))?;
+            let disk =
+                ExponentialDisk::new(disk_mass, scale_length, 0.1 * scale_length, r_max, halo)
+                    .with_toomre_q(q);
+            isolated_disk_go(&p, disk, halo, "Plummer", backend)
+        }
+        HaloProfile::Hernquist => {
+            let halo = Hernquist::new(G, halo_mass, halo_scale);
+            let backend =
+                backend_from_flags(use_gpu, None, n_halo).map_err(|e| format!("{e}\n{USAGE}"))?;
+            let disk =
+                ExponentialDisk::new(disk_mass, scale_length, 0.1 * scale_length, r_max, halo)
+                    .with_toomre_q(q);
+            isolated_disk_go(&p, disk, halo, "Hernquist", backend)
+        }
+    }
+}
+
+/// The parsed, validated `isolated-disk` knobs, shared by every halo profile.
+struct IsolatedDiskRun {
+    out: PathBuf,
+    n_disk: usize,
+    n_halo: usize,
+    disk_mass: f64,
+    halo_mass: f64,
+    halo_scale: f64,
+    scale_length: f64,
+    q: f64,
+    rotations: f64,
+    steps_per_rotation: f64,
+    snapshots: u64,
+    eps: f64,
+    seed: u64,
+    rigid_halo: bool,
+    balance: bool,
+}
+
+/// Sample, report and run (or `--balance`-probe) one isolated disk in `halo`.
+fn isolated_disk_go<H: SphericalHalo>(
+    p: &IsolatedDiskRun,
+    disk: ExponentialDisk<H>,
+    halo: H,
+    halo_name: &str,
+    backend: DiskBackend,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let IsolatedDiskRun {
+        ref out,
+        n_disk,
+        n_halo,
+        disk_mass,
+        halo_mass,
+        halo_scale,
+        scale_length,
+        q,
+        rotations,
+        steps_per_rotation,
+        snapshots,
+        eps,
+        seed,
+        rigid_halo,
+        balance,
+    } = *p;
+    let r_max = 4.0 * scale_length;
 
     // Time the run in ROTATIONS at 2 scale lengths — the disk body, where arms
     // live. Quoting wall-clock in orbits (not sim-time) is what makes "do the arms
@@ -1940,7 +2045,8 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
          out            {}\n\
          particles      {n} total ({n_disk} disk + {n_halo} halo)\n\
          disk           M = {disk_mass}, R_d = {scale_length}, r_max = {r_max}, Q_0 = {q}\n\
-         halo           {} Plummer M = {halo_mass}, a = {halo_scale}  (disk/halo = {:.2})\n\
+         halo           {} {halo_name} M = {halo_mass}, a = {halo_scale}  (disk/halo = {:.2}, \
+             M_halo(<{r_ref}) = {:.4})\n\
          timing         {rotations} rotations at R = {r_ref} (v_c = {v_ref:.4}, \
              T_orb = {t_orbit:.4})\n\
                         dt = {dt:.5} ({steps_per_rotation} steps/rotation), \
@@ -1953,7 +2059,31 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
             "live"
         },
         disk_mass / halo_mass,
+        halo.enclosed_mass(r_ref),
     );
+
+    if balance {
+        // S0b's cusp-resolution probe. Binned like `arm-strength --rmax 1.746` so the
+        // rows line up with the arm readout; the pass line (>= 0.9 for r >= 0.1) is in
+        // the plan, fixed before the run.
+        let acc = halo_only_accelerations(&state, eps);
+        let (pos, acc): (Vec<_>, Vec<_>) = state
+            .pos
+            .iter()
+            .zip(&acc)
+            .zip(&state.progenitor)
+            .filter(|(_, p)| **p != galaxy_core::Progenitor(0))
+            .map(|((x, a), _)| (*x, *a))
+            .unzip();
+        let g = halo.g();
+        let bins = radial_force_ratio(&pos, &acc, |r| g * halo.enclosed_mass(r), 12, 1.746);
+        println!("HALO-ONLY PULL at the disk particles / analytic G M(<r)/r^2 (eps = {eps})");
+        println!("        r   count    ratio");
+        for b in bins {
+            println!("  {:7.3} {:7} {:8.4}", b.r, b.count, b.ratio);
+        }
+        return Ok(());
+    }
 
     let cfg = galaxy_sim::SimConfig {
         dt,
@@ -1978,7 +2108,7 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     //     disk-only particle set.
     //
     // The shipped movie pipeline is untouched: it still hardcodes CPU for gas-free.
-    let summary = run_isolated_disk(&mut state, &cfg, backend, &out)?;
+    let summary = run_isolated_disk(&mut state, &cfg, backend, out)?;
     println!(
         "ran {} steps to t = {:.3} ({} snapshots) in {:.1} s\n\
          next: galaxy-xtask arm-strength {}",

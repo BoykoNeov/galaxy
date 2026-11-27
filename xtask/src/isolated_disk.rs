@@ -41,8 +41,14 @@ impl FromStr for HaloProfile {
     type Err = String;
 
     /// `plummer` or `hernquist`; anything else is an error naming both.
-    fn from_str(_s: &str) -> Result<Self, String> {
-        todo!()
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "plummer" => Ok(Self::Plummer),
+            "hernquist" => Ok(Self::Hernquist),
+            other => Err(format!(
+                "unknown halo profile `{other}` (expected plummer|hernquist)"
+            )),
+        }
     }
 }
 
@@ -66,13 +72,37 @@ pub struct ForceRatioBin {
 /// are `n_bins` equal widths over `[0, r_max)`. Tangential acceleration is ignored —
 /// a spherical field has none, and the question is only "is the cusp's pull there".
 pub fn radial_force_ratio(
-    _pos: &[DVec3],
-    _acc: &[DVec3],
-    _g_m_enc: impl Fn(f64) -> f64,
-    _n_bins: usize,
-    _r_max: f64,
+    pos: &[DVec3],
+    acc: &[DVec3],
+    g_m_enc: impl Fn(f64) -> f64,
+    n_bins: usize,
+    r_max: f64,
 ) -> Vec<ForceRatioBin> {
-    todo!()
+    assert_eq!(pos.len(), acc.len(), "one acceleration per target");
+    let width = r_max / n_bins as f64;
+    let mut sum = vec![0.0_f64; n_bins];
+    let mut count = vec![0_usize; n_bins];
+    for (&x, &a) in pos.iter().zip(acc) {
+        let r = x.length();
+        if !(r > 0.0 && r < r_max) {
+            continue;
+        }
+        let k = ((r / width) as usize).min(n_bins - 1);
+        let inward = -a.dot(x / r);
+        sum[k] += inward / (g_m_enc(r) / (r * r));
+        count[k] += 1;
+    }
+    (0..n_bins)
+        .map(|k| ForceRatioBin {
+            r: (k as f64 + 0.5) * width,
+            count: count[k],
+            ratio: if count[k] == 0 {
+                f64::NAN
+            } else {
+                sum[k] / count[k] as f64
+            },
+        })
+        .collect()
 }
 
 /// Barnes-Hut accelerations on EVERY particle of `state` as if only the halo
@@ -81,8 +111,17 @@ pub fn radial_force_ratio(
 /// disk positions — the S0b cusp-resolution probe — from the disk's own gravity
 /// (whose spherical approximation in the IC rotation curve is a separate, shared
 /// bias). `state` is not modified.
-pub fn halo_only_accelerations(_state: &State, _eps: f64) -> Vec<DVec3> {
-    todo!()
+pub fn halo_only_accelerations(state: &State, eps: f64) -> Vec<DVec3> {
+    use galaxy_core::{ForceSolver, Progenitor};
+    let mut probe = state.clone();
+    for (m, p) in probe.mass.iter_mut().zip(&probe.progenitor) {
+        if *p != Progenitor(0) {
+            *m = 0.0;
+        }
+    }
+    let mut acc = vec![DVec3::ZERO; probe.len()];
+    BarnesHut::new(G, eps, THETA).accelerations(&probe, &mut acc);
+    acc
 }
 
 /// Which force field the isolated-disk run integrates under.

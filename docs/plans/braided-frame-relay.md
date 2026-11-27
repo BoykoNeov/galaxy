@@ -139,8 +139,13 @@ look: bloom + local 2/32).
 | 193 frames, baked `spiral` (mean of 3) | 8.7 s | 8.3 s |
 | 193 frames, local-tone look (mean of 3) | 15.2 s | 15.0 s |
 
-(The 193-frame `spiral` movie is now ~8 s, not the 57 s recorded above — that
-figure was taken on a busier box; the same binary re-measured idle gives 8 s.)
+(The 193-frame `spiral` movie now measures ~8 s "rendered + graded" — the
+pre-P1 binary of this session, same retained snapshots. The September log
+`lookdev\baked.log` shows **49.8 s for that same stage** (render thread 8.6 s,
+so the render side matches today's 6–7 s; the tail is what was ~6× slower),
+and that box was recorded as idle. Not reproduced; cause not investigated. The
+rustc toolchain moved to 1.100 in between; the `Cargo.lock` crate versions for
+the grade path did not.)
 
 - **P3 landed** (`a4641cb`). The tail split, first reading: EXR write 5–7
   worker-s against 108–215 worker-s of grade+PNG over 193 frames — **3–6 %**.

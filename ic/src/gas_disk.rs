@@ -279,6 +279,10 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
             s.id.push(ParticleId((base + k) as u64));
             s.progenitor.push(Progenitor(4));
             s.kind.push(Species::Gas);
+            // Every SoA column gets a row: `u` starts at 0 (the scenario layer seeds
+            // it for an adiabatic run) and the gas is primordial, not a formed star.
+            s.u.push(0.0);
+            s.formation_time.push(State::PRIMORDIAL);
         }
 
         // 4. Zero the WHOLE-system COM and momentum by moving the GAS block only — the

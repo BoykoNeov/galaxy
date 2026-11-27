@@ -474,6 +474,16 @@ recorded before the bulge run so the gate is calibrated on known answers:
 | Plummer baseline (S0) | 5/25, scattered | 9.54 | 3/8 | bar + intermittent faint arms ✓ |
 | Hernquist (S0b) | 7/25, t = 10–18 | 31.76 | 0/8 | spiral phase, then a long bar ✓ |
 
+**Centre probe, run 2026-11-27 (before any evolution).** At ε = 0.02 the
+spheroid pull in the r = 0.05–0.1 bin is **0.836 → FAIL**. Of the two pre-named
+fallbacks, ε = 0.01 (a = 0.1) **passes** (0.936 at r = 0.075, ≥ 0.967 beyond) and
+a = 0.2 at ε = 0.02 (halo re-matched to 0.8037) **fails** (0.811). So S0c runs at
+**ε = 0.01**. Halving ε also changes the disk's own force resolution, so the
+comparison is no longer against S0's ε = 0.02 run alone: a **matched control** —
+the bulge-free S0 galaxy (unit Plummer halo) at ε = 0.01 — runs too, and the BAR
+halving is judged against THAT control's late mean BAR, not 9.54. (Both numbers
+are reported.) The timestep A/B above runs at ε = 0.01.
+
 **GO line:** late mean BAR ≤ 4.8 (half of baseline) AND arms in ≥ 5/8 late
 snapshots. Readings fixed in advance: **GO** → a bulge preset (needs a third
 palette entry: tag 2 would wrap to the black halo colour on today's 2-entry

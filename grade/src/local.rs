@@ -35,6 +35,8 @@
 //!   a look call settled by an A/B, not a unit test. Bilateral / multi-scale is
 //!   deferred until an A/B shows the single-scale ring is objectionable.
 
+use rayon::prelude::*;
+
 /// Local tone-compression configuration. `strength = 0` is a bit-exact no-op
 /// (`g ≡ 1`), matching the neutral-knob convention of the rest of the grade.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,15 +100,18 @@ pub fn apply_local_tonemap(
 
     // Surround = large-σ Gaussian low-pass of the EXPOSED luminance, so `strength`
     // is calibrated against where the tone curve actually saturates.
-    let lum: Vec<f32> = pixels.iter().map(|p| exposure * luminance(*p)).collect();
+    let lum: Vec<f32> = pixels
+        .par_iter()
+        .map(|p| exposure * luminance(*p))
+        .collect();
     let kernel = crate::bloom::gaussian_kernel(cfg.radius);
     let surround = blur_scalar(&lum, width, height, &kernel);
 
     // Scale the (pre-exposure) linear RGB by the per-pixel scalar gain. A single
     // scalar per pixel preserves hue exactly and, with `g ≤ 1`, only darkens.
     pixels
-        .iter()
-        .zip(&surround)
+        .par_iter()
+        .zip(surround.par_iter())
         .map(|(p, &v)| {
             let g = local_gain(v, cfg);
             [p[0] * g, p[1] * g, p[2] * g]
@@ -126,25 +131,33 @@ fn luminance(p: [f32; 3]) -> f32 {
 pub(crate) fn blur_scalar(field: &[f32], w: usize, h: usize, kernel: &[f32]) -> Vec<f32> {
     use crate::bloom::reflect;
     let r = (kernel.len() / 2) as i64;
+    // Both passes run one output ROW per task, the tap loop `j` serial and in
+    // order inside it — every pixel accumulates the same `+=` sequence as the
+    // serial loop, so the surround is bit-identical (`serial_oracle`).
     // Rows.
     let mut rows = vec![0.0f32; w * h];
-    for y in 0..h {
-        let src = &field[y * w..(y + 1) * w];
-        for (x, d) in rows[y * w..(y + 1) * w].iter_mut().enumerate() {
-            for (j, &k) in kernel.iter().enumerate() {
-                *d += k * src[reflect(x as i64 + j as i64 - r, w)];
+    rows.par_chunks_mut(w.max(1))
+        .enumerate()
+        .for_each(|(y, row)| {
+            let src = &field[y * w..(y + 1) * w];
+            for (x, d) in row.iter_mut().enumerate() {
+                for (j, &k) in kernel.iter().enumerate() {
+                    *d += k * src[reflect(x as i64 + j as i64 - r, w)];
+                }
             }
-        }
-    }
+        });
     // Columns.
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
-        for (j, &k) in kernel.iter().enumerate() {
-            let s = reflect(y as i64 + j as i64 - r, h);
-            for x in 0..w {
-                out[y * w + x] += k * rows[s * w + x];
+    out.par_chunks_mut(w.max(1))
+        .enumerate()
+        .for_each(|(y, orow)| {
+            for (j, &k) in kernel.iter().enumerate() {
+                let s = reflect(y as i64 + j as i64 - r, h);
+                let srow = &rows[s * w..(s + 1) * w];
+                for (o, &sv) in orow.iter_mut().zip(srow) {
+                    *o += k * sv;
+                }
             }
-        }
-    }
+        });
     out
 }

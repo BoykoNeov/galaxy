@@ -31,6 +31,8 @@
 //! drift, so a centered impulse blooms into a dihedrally symmetric halo (the
 //! house downsample gate) and 2^levels shifts are exactly equivariant.
 
+use rayon::prelude::*;
+
 /// Bloom configuration. `strength = 0` (or `levels = 0`) is a bit-exact no-op.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BloomConfig {
@@ -92,11 +94,12 @@ pub fn bloom(pixels: &[[f32; 3]], width: usize, height: usize, cfg: &BloomConfig
     let (mut aw, mut ah) = (*cw, *ch);
     for (img_l, lw, lh) in chain.iter().rev().skip(1) {
         let mut up = expand(&acc, aw, ah, *lw, *lh);
-        for (u, b) in up.iter_mut().zip(blur(img_l, *lw, *lh, &kernel)) {
+        let b = blur(img_l, *lw, *lh, &kernel);
+        up.par_iter_mut().zip(b.par_iter()).for_each(|(u, b)| {
             for c in 0..3 {
                 u[c] += b[c];
             }
-        }
+        });
         (acc, aw, ah) = (up, *lw, *lh);
     }
     let halo = expand(&acc, aw, ah, width, height);
@@ -112,8 +115,8 @@ pub fn bloom(pixels: &[[f32; 3]], width: usize, height: usize, cfg: &BloomConfig
     }
     let coeff = (cfg.strength as f64 * sorted_flux(pixels) / halo_flux) as f32;
     pixels
-        .iter()
-        .zip(&halo)
+        .par_iter()
+        .zip(halo.par_iter())
         .map(|(p, h)| {
             [
                 p[0] + coeff * h[0],
@@ -130,34 +133,39 @@ pub fn bloom(pixels: &[[f32; 3]], width: usize, height: usize, cfg: &BloomConfig
 /// combination, so constants reduce to constants exactly.
 pub(crate) fn reduce(img: &[[f32; 3]], w: usize, h: usize) -> (Vec<[f32; 3]>, usize, usize) {
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    // Rows: w → cw.
+    // Rows: w → cw. One output row per task; per-pixel arithmetic unchanged, so
+    // the result is bit-identical to the serial loop (`serial_oracle`).
     let mut rows = vec![[0.0f32; 3]; cw * h];
-    for y in 0..h {
-        let src = &img[y * w..(y + 1) * w];
-        for (x, d) in rows[y * cw..(y + 1) * cw].iter_mut().enumerate() {
-            let c = 2 * x as i64;
-            let (l, m, r) = (
-                &src[reflect(c - 1, w)],
-                &src[c as usize],
-                &src[reflect(c + 1, w)],
-            );
-            for ch in 0..3 {
-                d[ch] = 0.25 * l[ch] + 0.5 * m[ch] + 0.25 * r[ch];
+    rows.par_chunks_mut(cw.max(1))
+        .enumerate()
+        .for_each(|(y, row)| {
+            let src = &img[y * w..(y + 1) * w];
+            for (x, d) in row.iter_mut().enumerate() {
+                let c = 2 * x as i64;
+                let (l, m, r) = (
+                    &src[reflect(c - 1, w)],
+                    &src[c as usize],
+                    &src[reflect(c + 1, w)],
+                );
+                for ch in 0..3 {
+                    d[ch] = 0.25 * l[ch] + 0.5 * m[ch] + 0.25 * r[ch];
+                }
             }
-        }
-    }
+        });
     // Columns: h → ch.
     let mut out = vec![[0.0f32; 3]; cw * ch];
-    for y in 0..ch {
-        let c = 2 * y as i64;
-        let (t, m, b) = (reflect(c - 1, h), c as usize, reflect(c + 1, h));
-        for x in 0..cw {
-            let (tv, mv, bv) = (&rows[t * cw + x], &rows[m * cw + x], &rows[b * cw + x]);
-            for ch in 0..3 {
-                out[y * cw + x][ch] = 0.25 * tv[ch] + 0.5 * mv[ch] + 0.25 * bv[ch];
+    out.par_chunks_mut(cw.max(1))
+        .enumerate()
+        .for_each(|(y, orow)| {
+            let c = 2 * y as i64;
+            let (t, m, b) = (reflect(c - 1, h), c as usize, reflect(c + 1, h));
+            for (x, o) in orow.iter_mut().enumerate() {
+                let (tv, mv, bv) = (&rows[t * cw + x], &rows[m * cw + x], &rows[b * cw + x]);
+                for ch in 0..3 {
+                    o[ch] = 0.25 * tv[ch] + 0.5 * mv[ch] + 0.25 * bv[ch];
+                }
             }
-        }
-    }
+        });
     (out, cw, ch)
 }
 
@@ -172,68 +180,83 @@ pub(crate) fn expand(
     tw: usize,
     th: usize,
 ) -> Vec<[f32; 3]> {
-    // Rows: cw → tw.
+    // Rows: cw → tw (row-parallel, bit-identical to the serial loop).
     let mut rows = vec![[0.0f32; 3]; tw * ch];
-    for y in 0..ch {
-        let src = &img[y * cw..(y + 1) * cw];
-        for (x, d) in rows[y * tw..(y + 1) * tw].iter_mut().enumerate() {
-            if x % 2 == 0 {
-                *d = src[x / 2];
-            } else {
-                let (l, r) = (&src[(x - 1) / 2], &src[reflect(x.div_ceil(2) as i64, cw)]);
-                for ch in 0..3 {
-                    d[ch] = 0.5 * (l[ch] + r[ch]);
+    rows.par_chunks_mut(tw.max(1))
+        .enumerate()
+        .for_each(|(y, row)| {
+            let src = &img[y * cw..(y + 1) * cw];
+            for (x, d) in row.iter_mut().enumerate() {
+                if x % 2 == 0 {
+                    *d = src[x / 2];
+                } else {
+                    let (l, r) = (&src[(x - 1) / 2], &src[reflect(x.div_ceil(2) as i64, cw)]);
+                    for ch in 0..3 {
+                        d[ch] = 0.5 * (l[ch] + r[ch]);
+                    }
                 }
             }
-        }
-    }
+        });
     // Columns: ch → th.
     let mut out = vec![[0.0f32; 3]; tw * th];
-    for y in 0..th {
-        if y % 2 == 0 {
-            out[y * tw..(y + 1) * tw].copy_from_slice(&rows[(y / 2) * tw..(y / 2 + 1) * tw]);
-        } else {
-            let (t, b) = ((y - 1) / 2, reflect(y.div_ceil(2) as i64, ch));
-            for x in 0..tw {
-                for ch in 0..3 {
-                    out[y * tw + x][ch] = 0.5 * (rows[t * tw + x][ch] + rows[b * tw + x][ch]);
+    out.par_chunks_mut(tw.max(1))
+        .enumerate()
+        .for_each(|(y, orow)| {
+            if y % 2 == 0 {
+                orow.copy_from_slice(&rows[(y / 2) * tw..(y / 2 + 1) * tw]);
+            } else {
+                let (t, b) = ((y - 1) / 2, reflect(y.div_ceil(2) as i64, ch));
+                for (x, o) in orow.iter_mut().enumerate() {
+                    for ch in 0..3 {
+                        o[ch] = 0.5 * (rows[t * tw + x][ch] + rows[b * tw + x][ch]);
+                    }
                 }
             }
-        }
-    }
+        });
     out
 }
 
 /// Separable Gaussian convolution (gather) with symmetric-reflected borders. The
 /// kernel is normalized, so every output is a convex combination — constants blur
 /// to constants (to kernel-normalization fp), and no flux piles up at the edges.
+///
+/// Both passes run one output ROW per task. The column pass is row-parallel too:
+/// output row `y` gathers source rows `reflect(y + j − r)` in tap order `j`, so
+/// each pixel accumulates exactly the serial sequence of `+=` — bit-identical
+/// (`serial_oracle`). Never split the tap loop across tasks: that would reorder
+/// the f32 accumulation.
 pub(crate) fn blur(img: &[[f32; 3]], w: usize, h: usize, kernel: &[f32]) -> Vec<[f32; 3]> {
     let r = (kernel.len() / 2) as i64;
     // Rows.
     let mut rows = vec![[0.0f32; 3]; w * h];
-    for y in 0..h {
-        let src = &img[y * w..(y + 1) * w];
-        for (x, d) in rows[y * w..(y + 1) * w].iter_mut().enumerate() {
-            for (j, &k) in kernel.iter().enumerate() {
-                let s = &src[reflect(x as i64 + j as i64 - r, w)];
-                for ch in 0..3 {
-                    d[ch] += k * s[ch];
+    rows.par_chunks_mut(w.max(1))
+        .enumerate()
+        .for_each(|(y, row)| {
+            let src = &img[y * w..(y + 1) * w];
+            for (x, d) in row.iter_mut().enumerate() {
+                for (j, &k) in kernel.iter().enumerate() {
+                    let s = &src[reflect(x as i64 + j as i64 - r, w)];
+                    for ch in 0..3 {
+                        d[ch] += k * s[ch];
+                    }
                 }
             }
-        }
-    }
+        });
     // Columns.
     let mut out = vec![[0.0f32; 3]; w * h];
-    for y in 0..h {
-        for (j, &k) in kernel.iter().enumerate() {
-            let s = reflect(y as i64 + j as i64 - r, h);
-            for x in 0..w {
-                for ch in 0..3 {
-                    out[y * w + x][ch] += k * rows[s * w + x][ch];
+    out.par_chunks_mut(w.max(1))
+        .enumerate()
+        .for_each(|(y, orow)| {
+            for (j, &k) in kernel.iter().enumerate() {
+                let s = reflect(y as i64 + j as i64 - r, h);
+                let srow = &rows[s * w..(s + 1) * w];
+                for (o, sv) in orow.iter_mut().zip(srow) {
+                    for ch in 0..3 {
+                        o[ch] += k * sv[ch];
+                    }
                 }
             }
-        }
-    }
+        });
     out
 }
 
@@ -256,7 +279,10 @@ pub(crate) fn reflect(i: i64, n: usize) -> usize {
 /// sits, or translation equivariance would break in the last ulp.
 pub(crate) fn sorted_flux(px: &[[f32; 3]]) -> f64 {
     let mut v: Vec<f32> = px.iter().flat_map(|p| p.iter().copied()).collect();
-    v.sort_unstable_by(f32::total_cmp);
+    // A parallel sort yields the identical sorted sequence (`total_cmp` is a
+    // total order, so equal keys are equal bits). The f64 sum stays SERIAL: a
+    // parallel reduction would reassociate it and move the last ulp.
+    v.par_sort_unstable_by(f32::total_cmp);
     v.iter().map(|&c| c as f64).sum()
 }
 

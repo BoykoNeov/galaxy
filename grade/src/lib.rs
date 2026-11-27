@@ -241,13 +241,23 @@ fn out_quantize(slot: &mut u16, srgb: f32) {
 
 /// Tonemap every pixel of a row-major `width`-wide image to a 16-bit sRGB
 /// triple, packed big-endian (the PNG sample layout): 6 bytes per pixel.
-pub(crate) fn pack_be16(px: &[[f32; 3]], _width: usize, cfg: &GradeConfig) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(px.len() * 6);
-    for p in px {
-        for sample in tonemap(*p, cfg) {
-            bytes.extend_from_slice(&sample.to_be_bytes());
-        }
-    }
+///
+/// Row-parallel: each pixel's bytes are a pure function of that pixel, written
+/// to its own slot, so the buffer is identical to the serial loop.
+pub(crate) fn pack_be16(px: &[[f32; 3]], width: usize, cfg: &GradeConfig) -> Vec<u8> {
+    use rayon::prelude::*;
+    let width = width.max(1);
+    let mut bytes = vec![0u8; px.len() * 6];
+    bytes
+        .par_chunks_mut(width * 6)
+        .zip(px.par_chunks(width))
+        .for_each(|(out, row)| {
+            for (o, p) in out.as_chunks_mut::<6>().0.iter_mut().zip(row) {
+                for (slot, sample) in o.as_chunks_mut::<2>().0.iter_mut().zip(tonemap(*p, cfg)) {
+                    slot.copy_from_slice(&sample.to_be_bytes());
+                }
+            }
+        });
     bytes
 }
 

@@ -484,6 +484,18 @@ the bulge-free S0 galaxy (unit Plummer halo) at ε = 0.01 — runs too, and the 
 halving is judged against THAT control's late mean BAR, not 9.54. (Both numbers
 are reported.) The timestep A/B above runs at ε = 0.01.
 
+**Timestep A/B, run (ε = 0.01, one rotation, `dt_ab_radii.txt`): PASS.** At
+t = T_orb, 400 vs 800 steps/rotation: bulge r10 0.0495 / 0.0498, r50 0.2035 /
+0.2013, r90 1.2527 / 1.2552, halo r10 0.2933 / 0.2936 — all within 1.1% (line:
+3%). Bulge r50 moves 0.2251 → 0.2035 = −9.6% from t = 0 (line: ≤ 10%, a narrow
+pass), almost all of it in the first quarter rotation, then flat.
+**Not predicted — the halo contracts at the start, in the baseline too.** Halo
+r10 0.524 → 0.265 by t = 2 here, then holds; S0's own run does the same (r10
+0.524 → 0.312, r50 1.304 → 0.885 by t = 2). The halo is drawn from its *isolated*
+Plummer DF and ignores the disk's (and now the bulge's) pull, so it falls inward
+once. Pre-existing and shared by both arms; the bulge's −9.6% is it riding that
+contraction. Logged as `../HURDLES.md` H13.
+
 **GO line:** late mean BAR ≤ 4.8 (half of baseline) AND arms in ≥ 5/8 late
 snapshots. Readings fixed in advance: **GO** → a bulge preset (needs a third
 palette entry: tag 2 would wrap to the black halo colour on today's 2-entry

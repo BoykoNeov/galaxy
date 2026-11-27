@@ -303,6 +303,23 @@ the disk heats more. It goes through a clean two-armed spiral at t ≈ 10–14 f
   not a steady state: by 3 rotations it is a ring + bar and by 6 a long bar. So
   amplitude, not the look, was what kept the arms invisible.
 
+## H13 — The live halo starts out of equilibrium with the disk — OPEN, measured
+
+- **Evidence (2026-11-27, `plans/unfurling-argent-arms.md` S0c).** S0's own
+  120k run: halo r10 0.524 → 0.312 and r50 1.304 → 0.885 by t = 2 (a quarter
+  rotation), then flat. With S0c's bulge (lighter halo 0.766 + 0.1 bulge) r10
+  falls 0.524 → 0.265. The halo is sampled from its ISOLATED distribution function
+  (`SphericalHalo::sample`), ignoring the disk's 0.4 of mass, so it is too cold for
+  the potential it actually sits in and falls inward once.
+- **Why it matters.** Every disk run so far starts with a violent first quarter
+  rotation in the halo; the disk is built on the analytic halo mass profile, which
+  the contracted halo no longer matches. The S0c bulge (built in the full potential)
+  rides the contraction (r50 −9.6%).
+- **Fix.** The same Eddington-in-the-total-potential construction the bulge already
+  uses (`ExponentialDisk::bulge_distribution_function`), applied to the halo.
+  Gate: halo r10 / r50 hold within 5% over the first rotation. It changes every
+  disk preset's ICs, so the presets' reproduction gates move with it — a user call.
+
 ## H11 — Cosmology / PM / TreePM (the 10⁸ door) — PARKED
 
 - The `Background` trait and swappable `ForceSolver` keep the door open; nothing

@@ -72,6 +72,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use galaxy_core::{DVec3, ForceSolver, Species, State};
 use galaxy_grade::{grade_file, grade_to_png, BloomConfig, GradeConfig, ToneMap};
@@ -3442,16 +3444,26 @@ fn run_movie(
         .unwrap_or(2)
         .saturating_sub(1)
         .max(1);
+    // Per-phase timing of the tail (braided-frame-relay P3): nanoseconds summed
+    // over all workers, so the printed figures are worker-seconds — the share of
+    // the tail each phase costs, not wall time.
+    let tail_exr_ns = Arc::new(AtomicU64::new(0));
+    let tail_grade_ns = Arc::new(AtomicU64::new(0));
     let sink = {
         let (exr_dir, frame_dir) = (exr_dir.clone(), frame_dir.clone());
+        let (exr_ns, grade_ns) = (Arc::clone(&tail_exr_ns), Arc::clone(&tail_grade_ns));
         FrameSink::new(workers, workers * 2, move |(i, img): (usize, HdrImage)| {
             let exr = exr_dir.join(format!("frame_{i:05}.exr"));
             let png = frame_dir.join(format!("frame_{i:05}.png"));
+            let t = std::time::Instant::now();
             write_exr(&exr, &img)?;
+            exr_ns.fetch_add(elapsed_ns(t), Ordering::Relaxed);
             // The grade is opaque (alpha dropped), exactly as `grade_file` reads
             // the EXR back; EXR stores f32 losslessly, so this is the same frame.
+            let t = std::time::Instant::now();
             let rgb: Vec<[f32; 3]> = img.pixels.iter().map(|p| [p[0], p[1], p[2]]).collect();
             grade_to_png(&rgb, img.width as usize, img.height as usize, &gcfg, &png)?;
+            grade_ns.fetch_add(elapsed_ns(t), Ordering::Relaxed);
             Ok(())
         })
     };
@@ -3587,6 +3599,12 @@ fn run_movie(
         t_render.elapsed().as_secs_f64(),
         t_render_thread,
     );
+    let secs = |ns: &AtomicU64| ns.load(Ordering::Relaxed) as f64 * 1e-9;
+    println!(
+        "grade tail: exr {:.1} s, grade+png {:.1} s over {i} frames (worker-seconds, {workers} workers)",
+        secs(&tail_exr_ns),
+        secs(&tail_grade_ns),
+    );
     if !light_counts.is_empty() {
         let mut sorted = light_counts.clone();
         sorted.sort_unstable();
@@ -3672,6 +3690,11 @@ fn effective_prep(
 /// Invoke ffmpeg to mux the PNG sequence into an H.264 movie. ffmpeg is an external
 /// tool, not a build dependency — if it is missing, print the command and leave the
 /// frames on disk (they are the durable artifact).
+/// Nanoseconds since `t`, saturating (a u64 of ns is ~584 years).
+fn elapsed_ns(t: std::time::Instant) -> u64 {
+    u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
+
 fn encode_movie(frame_dir: &Path, movie: &Path) {
     let pattern = frame_dir.join("frame_%05d.png");
     let args = [

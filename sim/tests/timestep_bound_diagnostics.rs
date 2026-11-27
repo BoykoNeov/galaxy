@@ -82,6 +82,7 @@ fn adaptive_cfg() -> AdaptiveConfig {
     AdaptiveConfig {
         courant: 0.25,
         max_growth: 1.2,
+        dt_max: f64::INFINITY,
         block_steps: 8,
         output_dt: 0.5,
         n_outputs: 2,

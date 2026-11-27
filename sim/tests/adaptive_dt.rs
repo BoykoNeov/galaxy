@@ -102,6 +102,7 @@ fn cfg(courant: f64, block_steps: u64, output_dt: f64, n_outputs: u64) -> Adapti
     AdaptiveConfig {
         courant,
         max_growth: 1.25,
+        dt_max: f64::INFINITY,
         block_steps,
         output_dt,
         n_outputs,
@@ -164,6 +165,56 @@ fn plan_block_growth_cap_and_instant_shrink() {
         "instant shrink: dt_target = {} want 0.025",
         shrink.dt_target
     );
+}
+
+/// The step ceiling (S3, unfurling-argent-arms): the solver's bound is the gas CFL
+/// alone, so a run whose stars need a calibrated step caps it here. The cap binds
+/// on full and landing blocks alike, never loosens a tighter CFL target, and a
+/// non-binding cap plans exactly what no cap plans.
+#[test]
+fn plan_block_never_exceeds_dt_max() {
+    let mut c = cfg(0.25, 16, 0.05, 1);
+    c.dt_max = 0.02;
+    // CFL target 0.25 and a large growth memory: only the cap can bind.
+    let full = plan_block(1.0, 10.0, 10.0, &c);
+    assert!(!full.lands);
+    assert!((full.dt_target - 0.02).abs() < 1e-15, "dt_target {}", full.dt_target);
+    assert!((full.dt - 0.02).abs() < 1e-15, "full block dt {}", full.dt);
+    // Landing block: 0.1 remaining at a 0.02 ceiling ⇒ 5 steps of 0.02.
+    let land = plan_block(1.0, 10.0, 0.1, &c);
+    assert!(land.lands);
+    assert_eq!(land.n_steps, 5);
+    assert!(land.dt <= 0.02 + 1e-15, "landing dt {}", land.dt);
+    // A tighter CFL target still wins below the cap.
+    let tight = plan_block(0.04, 10.0, 10.0, &c);
+    assert!((tight.dt_target - 0.01).abs() < 1e-15, "tight {}", tight.dt_target);
+    // A cap far above every target plans exactly what no cap plans.
+    let mut loose = c.clone();
+    loose.dt_max = 1e9;
+    let none = cfg(0.25, 16, 0.05, 1);
+    for (limit, prev, rem) in [(1.0, 0.25, 0.1), (1.0, 0.1, 10.0), (0.1, 1.0, 10.0)] {
+        assert_eq!(
+            plan_block(limit, prev, rem, &loose),
+            plan_block(limit, prev, rem, &none)
+        );
+    }
+}
+
+#[test]
+fn run_adaptive_rejects_a_non_positive_dt_max() {
+    for bad in [0.0, -0.02, f64::NAN] {
+        let mut s = converging_gas_blob(0xCADE, 250, 1.0, 0.5);
+        let mut solver = hydro_solver(1.0);
+        let mut integ = LeapfrogKdk::new();
+        let bg = StaticBackground;
+        let mut c = cfg(0.25, 16, 0.05, 1);
+        c.dt_max = bad;
+        let mut sink = CollectingSink::default();
+        let err = run_adaptive(&mut s, &mut solver, &mut integ, &bg, &c, &mut sink)
+            .expect_err("a non-positive step ceiling is a config error");
+        assert!(format!("{err}").contains("dt_max"), "dt_max = {bad}: `{err}`");
+        assert!(sink.snaps.is_empty(), "rejected before any snapshot is written");
+    }
 }
 
 // --------------------------------------------------------------------------

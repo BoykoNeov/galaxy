@@ -308,6 +308,12 @@ pub struct AdaptiveConfig {
     /// (no cap), GROWS gradually (D2b). `dt_prev` tracks the CFL/growth target, not
     /// the landing-clamped dt, so a short final block does not throttle the next.
     pub max_growth: f64,
+    /// Hard ceiling on the step: `dt_target ≤ dt_max`, on top of the CFL and growth
+    /// limits. `f64::INFINITY` = no cap (every run before S3 of unfurling-argent-arms,
+    /// byte-identical). The solver's bound is the GAS CFL only, so in a run whose
+    /// stars need a calibrated step (the spiral's 0.02 = 400 steps/rotation) warm,
+    /// quiet gas would otherwise let the stars step far past it. Must be > 0.
+    pub dt_max: f64,
     /// Max steps held at one dt before re-querying the bound (the block size `B`;
     /// must be ≥ 1, and ≤ the GPU `MAX_BATCH` on the resident path). Bounded by D2b.
     pub block_steps: u64,

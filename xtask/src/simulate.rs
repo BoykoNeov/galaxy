@@ -342,6 +342,7 @@ fn build_adaptive_config(
     Ok(AdaptiveConfig {
         courant: a.courant,
         max_growth: a.max_growth,
+        dt_max: f64::INFINITY,
         block_steps: a.block_steps,
         output_dt: s.snapshot_every as f64 * s.dt,
         n_outputs: s.n_steps / s.snapshot_every,
@@ -687,4 +688,27 @@ fn emit_gpu_snapshot(
     );
     sink.emit(&header, state)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::{build_scenario, parse_scenario_toml, preset};
+
+    /// `[sim.adaptive].dt_max` must reach the driver: a ceiling parsed and then
+    /// dropped on the way to `AdaptiveConfig` would leave the spiral's stars
+    /// uncapped with nothing red (S3, unfurling-argent-arms).
+    #[test]
+    fn adaptive_config_carries_the_scenario_step_ceiling() {
+        let text = preset("gasrich").unwrap();
+        assert!(text.contains("[sim.adaptive]\n"), "gasrich ships [sim.adaptive]");
+        let text = text.replace("[sim.adaptive]\n", "[sim.adaptive]\ndt_max = 0.02\n");
+        let s = build_scenario(&parse_scenario_toml(&text).unwrap(), true);
+        let a = s.adaptive.expect("[sim.adaptive] threads to the runtime scenario");
+        assert_eq!(build_adaptive_config(&s, &a).unwrap().dt_max, 0.02);
+        // Absent ⇒ no cap.
+        let plain = build_scenario(&parse_scenario_toml(preset("gasrich").unwrap()).unwrap(), true);
+        let a = plain.adaptive.unwrap();
+        assert_eq!(build_adaptive_config(&plain, &a).unwrap().dt_max, f64::INFINITY);
+    }
 }

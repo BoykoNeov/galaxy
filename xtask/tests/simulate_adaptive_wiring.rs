@@ -213,6 +213,7 @@ fn adaptive_gas_completes_where_fixed_dt_aborts() {
         courant: 0.25,
         max_growth: 1.25,
         block_steps: 16,
+        dt_max: f64::INFINITY,
     });
     let dir_adapt = tempdir("adaptive_ok");
     let summary = simulate_snapshots(&adaptive, &dir_adapt, Backend::Cpu)
@@ -254,6 +255,7 @@ fn gas_free_ignores_adaptive_flag_byte_identical() {
         courant: 0.25,
         max_growth: 1.25,
         block_steps: 16,
+        dt_max: f64::INFINITY,
     });
     let dir_b = tempdir("free_adapt");
     simulate_snapshots(&with, &dir_b, Backend::Cpu).unwrap();

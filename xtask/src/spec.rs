@@ -403,6 +403,16 @@ pub struct AdaptiveSpec {
     /// Default 16.
     #[serde(default = "default_block_steps")]
     pub block_steps: u64,
+    /// Hard ceiling on the step (> 0, may be `inf`). Default `inf` = no cap, the
+    /// pre-S3 behaviour. The adaptive step is sized from the GAS CFL alone, so a
+    /// scenario whose stars need a calibrated step (the spiral: 0.02, the
+    /// 400 steps/rotation S0 measured as converged) sets it here.
+    #[serde(default = "default_dt_max")]
+    pub dt_max: f64,
+}
+
+fn default_dt_max() -> f64 {
+    f64::INFINITY
 }
 
 fn default_courant() -> f64 {
@@ -3248,6 +3258,28 @@ seed = 7
                 "rejected for the wrong reason ({why}): expected the message to name \
                  `{needle}`, got `{err}`"
             );
+        }
+    }
+
+    #[test]
+    fn adaptive_dt_max_parses_and_rejects_non_positive() {
+        let gasrich = preset("gasrich").unwrap();
+        let capped = edit(gasrich, "[sim.adaptive]
+", "[sim.adaptive]
+dt_max = 0.02
+");
+        let spec = parse_scenario_toml(&capped).expect("a capped adaptive step parses");
+        assert_eq!(spec.sim.adaptive.expect("[sim.adaptive]").dt_max, 0.02);
+        // Absent ⇒ no cap (every pre-S3 scenario, unchanged).
+        let plain = parse_scenario_toml(gasrich).unwrap();
+        assert_eq!(plain.sim.adaptive.unwrap().dt_max, f64::INFINITY);
+        for bad in ["0.0", "-0.02", "nan"] {
+            let text = edit(gasrich, "[sim.adaptive]
+", &format!("[sim.adaptive]
+dt_max = {bad}
+"));
+            let err = parse_scenario_toml(&text).expect_err(bad);
+            assert!(err.contains("dt_max"), "dt_max = {bad}: wrong reason `{err}`");
         }
     }
 

@@ -136,6 +136,7 @@ fn adaptive_cfg(output_dt: f64, n_outputs: u64, sf: Option<StarFormationConfig>)
     AdaptiveConfig {
         courant: 0.25,
         max_growth: 1.25,
+        dt_max: f64::INFINITY,
         block_steps: 8,
         output_dt,
         n_outputs,

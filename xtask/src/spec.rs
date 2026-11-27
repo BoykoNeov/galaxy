@@ -144,6 +144,10 @@ pub enum ModelSpec {
         counts: Counts<SingleDiskCounts>,
         /// The gas layer, or `None` for the purely stellar S1 disk.
         gas: Option<GasSpec>,
+        /// Optional hot Hernquist stellar bulge (`[model.bulge]`, S0c → S3). Its
+        /// star count is derived from the disk's (bulge stars weigh what gas-free
+        /// disk stars weigh), and it takes tag 2; gas then moves to tag 3.
+        bulge: Option<BulgeSpec>,
     },
     /// Two truncated-NFW halos, no disks (`NfwCollision`) — spherical, so no
     /// spin-orbit orientation exists.
@@ -216,6 +220,17 @@ pub struct PlummerSpec {
     /// Default `false` ⇒ every existing scenario is untouched.
     #[serde(default)]
     pub rigid: bool,
+}
+
+/// A hot, non-rotating Hernquist stellar bulge at the disk's centre
+/// (`ExponentialDisk::with_bulge(Hernquist::new(G, mass, scale))`, S0c).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BulgeSpec {
+    /// Total Hernquist mass M_b (only the part inside 50·scale is sampled).
+    pub mass: f64,
+    /// Hernquist scale radius a.
+    pub scale: f64,
 }
 
 /// An exponentially-truncated NFW halo
@@ -849,6 +864,7 @@ impl TryFrom<ModelTable> for ModelSpec {
                     galaxy: field(g, "galaxy")?,
                     counts: field(t.counts, "counts")?,
                     gas: t.gas.map(|v| field(v, "gas")).transpose()?,
+                    bulge: None,
                 })
             }
             "disk-nfw" => {
@@ -1030,6 +1046,7 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
             galaxy,
             counts,
             gas,
+            ..
         } => {
             validate_disk(galaxy, "galaxy")?;
             positive(galaxy.halo.mass, "galaxy halo mass")?;
@@ -1890,6 +1907,7 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
             galaxy,
             counts,
             gas,
+            ..
         } => {
             let c = if quick { counts.quick } else { counts.full };
             let halo = Plummer::new(G, galaxy.halo.mass, galaxy.halo.scale);
@@ -3279,6 +3297,129 @@ seed = 7
                 err.contains(needle),
                 "rejected for the wrong reason ({why}): expected the message to name \
                  `{needle}`, got `{err}`"
+            );
+        }
+    }
+
+    /// S0c's bulge (M_b 0.1, a 0.1) on the spiral, with a palette/ramp entry for
+    /// tag 2 inserted before the gas one. `gas` picks the gas-rich base.
+    fn bulge_spiral(gas: bool) -> String {
+        let base = if gas {
+            gas_spiral()
+        } else {
+            preset("spiral").unwrap().to_string()
+        };
+        let s = edit(
+            &base,
+            "palette = [[0.0, 0.0, 0.0], [1.0, 0.72, 0.45]",
+            "palette = [[0.0, 0.0, 0.0], [1.0, 0.72, 0.45], [1.0, 0.8, 0.55]",
+        );
+        let s = edit(
+            &s,
+            "\n[rig]\nkind",
+            "\n[[look.ramps]]\ninner = [1.0, 0.8, 0.55]\nouter = [1.0, 0.8, 0.55]\n\n[rig]\nkind",
+        );
+        format!("{s}\n[model.bulge]\nmass = 0.1\nscale = 0.1\n")
+    }
+
+    /// The bulge star count the IC draws for this galaxy (the IC's own rule —
+    /// `disk-bulge` gates it against the Hernquist hand formula).
+    fn expected_bulge_count(g: &DiskGalaxySpec<PlummerSpec>, n_disk: usize) -> usize {
+        disk_galaxy(g, Plummer::new(G, g.halo.mass, g.halo.scale))
+            .with_bulge(galaxy_ic::Hernquist::new(G, 0.1, 0.1))
+            .bulge_particle_count(n_disk)
+    }
+
+    #[test]
+    fn single_galaxy_bulge_builds_tag_two_bulge_stars() {
+        let spec = parse_scenario_toml(&bulge_spiral(false)).expect("a bulge spiral parses");
+        let (g, counts) = spiral_model(&spec);
+        let c = counts.quick;
+        let n_bulge = expected_bulge_count(g, c.disk);
+        assert!(n_bulge > 0);
+        let s = build_scenario(&spec, true);
+        assert_eq!(s.state.len(), c.halo + c.disk + n_bulge);
+        let count_tag = |t: u16| s.state.progenitor.iter().filter(|p| p.0 == t).count();
+        assert_eq!(
+            (count_tag(0), count_tag(1), count_tag(2)),
+            (c.halo, c.disk, n_bulge)
+        );
+        assert!(s.state.kind.iter().all(|k| *k == Species::Collisionless));
+        // Bulge stars weigh what disk stars weigh (gas-free here).
+        let m_star = g.disk_mass / c.disk as f64;
+        for i in (0..s.state.len()).filter(|&i| s.state.progenitor[i].0 == 2) {
+            assert!((s.state.mass[i] / m_star - 1.0).abs() < 1e-12, "row {i}");
+        }
+        assert_eq!(s.sound_speed, None);
+    }
+
+    #[test]
+    fn single_galaxy_bulge_with_gas_moves_gas_to_tag_three() {
+        let spec = parse_scenario_toml(&bulge_spiral(true)).expect("bulge + gas parses");
+        let (g, counts) = spiral_model(&spec);
+        let c = counts.quick;
+        let n_bulge = expected_bulge_count(g, c.disk);
+        let s = build_scenario(&spec, true);
+        assert_eq!(s.state.len(), c.halo + c.disk + n_bulge + c.gas);
+        let count_tag = |t: u16| s.state.progenitor.iter().filter(|p| p.0 == t).count();
+        assert_eq!(
+            (count_tag(0), count_tag(1), count_tag(2), count_tag(3)),
+            (c.halo, c.disk, n_bulge, c.gas)
+        );
+        for i in 0..s.state.len() {
+            assert_eq!(
+                s.state.kind[i] == Species::Gas,
+                s.state.progenitor[i].0 == 3,
+                "row {i}: gas and only gas carries tag 3"
+            );
+        }
+        assert_eq!(s.sound_speed, Some(SPIRAL_GAS_CS));
+    }
+
+    #[test]
+    fn single_galaxy_bulge_rejects_the_unsafe_combinations() {
+        let wet = bulge_spiral(true);
+        let dry = bulge_spiral(false);
+        for (bad, needle, why) in [
+            (
+                edit(&wet, ", [1.0, 0.8, 0.55], [0.6", ", [0.6"),
+                "palette",
+                "bulge + gas needs four palette entries (halo, disk, bulge, gas)",
+            ),
+            (
+                edit(&dry, "mass = 0.1\nscale = 0.1", "mass = 0.0\nscale = 0.1"),
+                "bulge",
+                "a massless bulge",
+            ),
+            (
+                edit(&dry, "mass = 0.1\nscale = 0.1", "mass = 0.1\nscale = -0.1"),
+                "bulge",
+                "a negative bulge scale",
+            ),
+            (
+                edit(
+                    &dry,
+                    "halo = { mass = 1.0, scale = 1.0 }",
+                    "halo = { mass = 1.0, scale = 1.0, rigid = true }",
+                )
+                .replace("halo = 80000", "halo = 0")
+                .replace("halo = 10000", "halo = 0"),
+                "rigid",
+                "a rigid halo with a bulge is not supported in v1",
+            ),
+            (
+                format!(
+                    "{}\n[model.bulge]\nmass = 0.1\nscale = 0.1\n",
+                    preset("disk").unwrap()
+                ),
+                "bulge",
+                "a bulge on a pair kind is a dead knob",
+            ),
+        ] {
+            let err = parse_scenario_toml(&bad).expect_err(why);
+            assert!(
+                err.contains(needle),
+                "rejected for the wrong reason ({why}): expected `{needle}`, got `{err}`"
             );
         }
     }

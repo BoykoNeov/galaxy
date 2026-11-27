@@ -15,8 +15,14 @@
 //!    dispersion matches the isotropic Jeans equation in the TOTAL potential — an
 //!    oracle independent of the Eddington machinery that produced the velocities.
 //!    An isolated-Hernquist DF (the shortcut) would be too cold and fail here.
-//! 5. **Combinations that would silently misbehave fail loud**: bulge + gas, and a
-//!    bulge in `DiskCollision` (tag 2 is the second galaxy's halo there).
+//! 5. **Combinations that would silently misbehave fail loud**: a bulge in
+//!    `DiskCollision` (tag 2 is the second galaxy's halo there).
+//! 6. **Bulge + gas (S3, user call 2026-11-27; replaces v1's bulge + gas
+//!    rejection).** The gas layer rides on the bulge IC without moving it: halo,
+//!    disk and bulge positions bit-identical to the gas-free bulge IC, only the disk
+//!    stars lighter by (1 − f), the bulge mass untouched, the whole system's COM and
+//!    momentum zero, and the gas's stability scan sees the bulge's κ. The builder
+//!    order (bulge then gas, or gas then bulge) does not matter.
 
 use galaxy_core::{DVec3, Progenitor, State};
 use galaxy_ic::{DiskCollision, ExponentialDisk, Hernquist, Plummer};
@@ -314,12 +320,6 @@ fn bulge_distribution_function_is_non_negative() {
 
 #[test]
 #[should_panic(expected = "bulge")]
-fn a_bulge_with_gas_is_rejected() {
-    let _ = disk().with_gas(0.3, 0.1).sample_gas(100, 100, 100, SEED);
-}
-
-#[test]
-#[should_panic(expected = "bulge")]
 fn a_bulge_in_a_disk_collision_is_rejected() {
     let _ = DiskCollision::new(disk(), bare_disk(), 1.0, 1.0, 5.0);
 }
@@ -328,4 +328,101 @@ fn a_bulge_in_a_disk_collision_is_rejected() {
 #[should_panic(expected = "G")]
 fn a_bulge_with_a_different_g_is_rejected() {
     let _ = bare_disk().with_bulge(Hernquist::new(2.0, BULGE_MASS, BULGE_A));
+}
+
+// --- 6. bulge + gas (S3) -------------------------------------------------------
+
+const GAS_F: f64 = 0.15;
+const GAS_CS: f64 = 0.05;
+const N_GAS: usize = 1_500;
+
+#[test]
+fn bulge_and_gas_builders_commute() {
+    let a = disk()
+        .with_gas(GAS_F, GAS_CS)
+        .sample_gas(N_HALO, N_DISK, N_GAS, SEED);
+    let b = bare_disk()
+        .with_gas(GAS_F, GAS_CS)
+        .with_bulge(bulge())
+        .sample_gas(N_HALO, N_DISK, N_GAS, SEED);
+    assert_eq!(a.pos, b.pos);
+    assert_eq!(a.vel, b.vel);
+    assert_eq!(a.mass, b.mass);
+}
+
+#[test]
+fn gas_rides_on_the_bulge_ic_without_moving_it() {
+    let d = disk();
+    let n_bulge = d.bulge_particle_count(N_DISK);
+    let dry = d.sample(N_HALO, N_DISK, SEED);
+    let wet = d
+        .with_gas(GAS_F, GAS_CS)
+        .sample_gas(N_HALO, N_DISK, N_GAS, SEED);
+    wet.assert_consistent();
+    let n_star = N_HALO + N_DISK + n_bulge;
+    assert_eq!(wet.len(), n_star + N_GAS);
+    // Halo, disk and bulge: same positions and velocities as the gas-free bulge IC
+    // (gas splits the disk MASS but leaves v_c, κ and every star's draw alone).
+    assert_eq!(&wet.pos[..n_star], &dry.pos[..]);
+    assert_eq!(&wet.vel[..n_star], &dry.vel[..]);
+    // Masses: halo unchanged, disk stars × (1 − f), bulge unchanged.
+    assert_eq!(&wet.mass[..N_HALO], &dry.mass[..N_HALO]);
+    for i in N_HALO..N_HALO + N_DISK {
+        assert!((wet.mass[i] - dry.mass[i] * (1.0 - GAS_F)).abs() <= 1e-15 * dry.mass[i]);
+    }
+    assert_eq!(
+        &wet.mass[N_HALO + N_DISK..n_star],
+        &dry.mass[N_HALO + N_DISK..]
+    );
+    // Tags: halo 0, disk 1, bulge 2 (collisionless), then gas at the IC's body-frame
+    // gas tag 4.
+    for i in 0..wet.len() {
+        let (want, gas) = if i < N_HALO {
+            (0, false)
+        } else if i < N_HALO + N_DISK {
+            (1, false)
+        } else if i < n_star {
+            (2, false)
+        } else {
+            (4, true)
+        };
+        assert_eq!(wet.progenitor[i], Progenitor(want), "particle {i}");
+        assert_eq!(
+            wet.kind[i] == galaxy_core::Species::Gas,
+            gas,
+            "particle {i}"
+        );
+    }
+    // Gas mass is f of the disk mass.
+    let m_gas: f64 = wet.mass[n_star..].iter().sum();
+    assert!(
+        (m_gas - GAS_F * DISK_MASS).abs() < 1e-12,
+        "gas mass {m_gas}"
+    );
+    // The whole system is centred and at rest.
+    let mt: f64 = wet.mass.iter().sum();
+    let com = (0..wet.len()).fold(DVec3::ZERO, |a, i| a + wet.pos[i] * wet.mass[i]) / mt;
+    let mom = (0..wet.len()).fold(DVec3::ZERO, |a, i| a + wet.vel[i] * wet.mass[i]);
+    assert!(com.length() < 1e-12, "system COM {com:?}");
+    assert!(mom.length() < 1e-12, "system momentum {mom:?}");
+}
+
+#[test]
+fn gas_stability_sees_the_bulge() {
+    // The bulge raises κ (most at small R), so min Q_gas can only go up. Hand
+    // check at R = 0.3: Q_gas = c_s κ / (π G f Σ), κ from its definition
+    // κ² = Ω² + G M'(R)/R² with the bulge shell 4πR²ρ_b added — compared through
+    // the ratio, which needs only the κs.
+    let with = disk().with_gas(GAS_F, GAS_CS);
+    let without = bare_disk().with_gas(GAS_F, GAS_CS);
+    assert!(disk().check_gas(GAS_F, GAS_CS).is_ok());
+    assert!(with.min_gas_toomre_q() >= without.min_gas_toomre_q());
+    let r = 0.3;
+    let ratio = with.gas_toomre_q(r) / without.gas_toomre_q(r);
+    let kratio = disk().epicyclic_frequency(r) / bare_disk().epicyclic_frequency(r);
+    assert!(
+        (ratio - kratio).abs() < 1e-12,
+        "Q ratio {ratio} vs κ ratio {kratio}"
+    );
+    assert!(kratio > 1.0);
 }

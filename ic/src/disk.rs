@@ -44,7 +44,8 @@ use galaxy_core::{DVec3, ParticleId, Progenitor, Species, State};
 use std::f64::consts::{PI, TAU};
 
 use crate::gas_disk::GasParams;
-use crate::{Plummer, SphericalHalo};
+use crate::eddington::EddingtonDf;
+use crate::{Hernquist, Plummer, SphericalHalo};
 
 /// Toomre's stellar stability factor: Q = σ_R κ / (3.36 G Σ). The 3.36 is the
 /// value for a collisionless (stellar) disk; π is the gas value.
@@ -89,6 +90,11 @@ pub struct ExponentialDisk<H = Plummer> {
     /// pressure-corrected rotation. Set via [`with_gas`](Self::with_gas); the gas
     /// physics lives in [`crate::gas_disk`].
     pub(crate) gas: Option<GasParams>,
+    /// Optional hot stellar bulge (S0c, `docs/plans/unfurling-argent-arms.md`).
+    /// `None` = every pre-S0c IC, bit-for-bit. `Some` adds a Hernquist bulge to the
+    /// rotation curve and κ, and [`sample`](Self::sample) appends its stars
+    /// (`Progenitor(2)`) after the disk. Set via [`with_bulge`](Self::with_bulge).
+    pub(crate) bulge: Option<Hernquist>,
 }
 
 impl<H: SphericalHalo> ExponentialDisk<H> {
@@ -112,7 +118,51 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
             halo,
             toomre_q: None,
             gas: None,
+            bulge: None,
         }
+    }
+
+    /// Return a copy of this disk with a hot, non-rotating Hernquist `bulge` at its
+    /// centre (S0c). The bulge joins the rotation curve and κ (so the disk's
+    /// velocities change) and [`sample`](Self::sample) appends
+    /// [`bulge_particle_count`](Self::bulge_particle_count) bulge stars tagged
+    /// `Progenitor(2)`, with the disk particles' mass, on their own PRNG stream and
+    /// recentred on their own — so the halo and disk positions are bit-identical to
+    /// the same disk without a bulge. Bulge velocities are drawn from the Eddington
+    /// inversion of the bulge density in the TOTAL spherical potential
+    /// ([`relative_potential`](Self::relative_potential)), so it starts in
+    /// equilibrium with the halo and disk, not just itself. Panics if the bulge's
+    /// `G` differs from the disk's.
+    pub fn with_bulge(self, _bulge: Hernquist) -> Self {
+        todo!()
+    }
+
+    /// The bulge, if one was set.
+    pub fn bulge(&self) -> Option<Hernquist> {
+        todo!()
+    }
+
+    /// Bulge stars drawn by [`sample`](Self::sample) for `n_disk` disk stars:
+    /// `round(M_b / (M_d / n_disk))`, so bulge and disk stars weigh the same (equal
+    /// masses avoid mass-segregation heating). Zero without a bulge.
+    pub fn bulge_particle_count(&self, _n_disk: usize) -> usize {
+        todo!()
+    }
+
+    /// The galaxy's relative potential Ψ(r) = −Φ(r) ≥ 0 in the SAME spherical
+    /// approximation the rotation curve uses: halo + bulge exactly, plus the disk's
+    /// enclosed mass treated as spherical. So −dΨ/dr = v_c(r)²/r by construction,
+    /// and Ψ → G M_total / r far out. This is the potential the bulge's
+    /// distribution function is built in.
+    pub fn relative_potential(&self, _r: f64) -> f64 {
+        todo!()
+    }
+
+    /// The bulge's isotropic distribution function f(ℰ) in the total potential
+    /// ([`relative_potential`](Self::relative_potential)), by Eddington inversion;
+    /// `None` without a bulge. Exposed so its non-negativity is testable.
+    pub fn bulge_distribution_function(&self) -> Option<EddingtonDf> {
+        todo!()
     }
 
     /// Return a WARM copy of this disk targeting Toomre stability parameter `q`

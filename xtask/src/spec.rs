@@ -577,6 +577,12 @@ pub struct AgeColoringSpec {
     /// Fade timescale in sim-time — the tint decays as `exp(−age / tau)`. Must be
     /// finite and `> 0`.
     pub tau: f64,
+    /// Young-population luminosity boost (S3): a just-formed star is `1 + boost`
+    /// times brighter per unit mass, fading over `tau` (see
+    /// [`galaxy_renderprep::AgeColoring::boost`]). Default `0` = off (bit-exact).
+    /// Must be finite and `≥ 0`.
+    #[serde(default)]
+    pub boost: f32,
 }
 
 /// The local tone-compression look (`[look.local_tone]`): the TOML spelling of
@@ -2016,6 +2022,7 @@ pub fn build_scenario(spec: &ScenarioSpec, quick: bool) -> Scenario {
                 young: a.young,
                 strength: a.strength,
                 tau: a.tau,
+                boost: a.boost,
             }),
             // Gas renders volumetrically (M7d), not as splats. `run_movie` flips
             // this to `GasSplats::Hidden` for a star-formation run so the splat
@@ -2974,6 +2981,7 @@ mod tests {
                 young: [0.7, 0.8, 1.0],
                 strength: 0.7,
                 tau: 6.0,
+                boost: 0.0,
             }),
             "gasrich-sf must ship the blue-white age tint"
         );
@@ -3907,6 +3915,27 @@ seed = 1
     /// the `AgeColoring` map (a `[look]` coloring knob, not gas-gated — so a
     /// gas-free scenario carries it too, inert until a star has a formation time).
     #[test]
+    fn look_age_boost_threads_and_rejects_bad_values() {
+        let disk = preset("disk").unwrap();
+        let age = "
+[look.age]
+young = [0.6, 0.75, 1.0]
+strength = 0.8
+tau = 2.0
+";
+        let ok = format!("{disk}{age}boost = 8.0
+");
+        let s = build_scenario(&parse_scenario_toml(&ok).unwrap(), true);
+        assert_eq!(s.prep.age.expect("[look.age]").boost, 8.0);
+        for bad in ["-1.0", "nan", "inf"] {
+            let text = format!("{disk}{age}boost = {bad}
+");
+            let err = parse_scenario_toml(&text).expect_err(bad);
+            assert!(err.contains("boost"), "boost = {bad}: wrong reason `{err}`");
+        }
+    }
+
+    #[test]
     fn look_age_threads_to_prep() {
         let disk = preset("disk").unwrap();
         let toml =
@@ -3918,6 +3947,7 @@ seed = 1
                 young: [0.6, 0.75, 1.0],
                 strength: 0.8,
                 tau: 4.0,
+                boost: 0.0,
             }),
             "[look.age] must thread into PrepConfig.age verbatim"
         );

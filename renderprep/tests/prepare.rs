@@ -13,7 +13,7 @@
 
 use galaxy_core::{DVec3, ParticleId, Progenitor, Species, State};
 use galaxy_renderprep::{
-    knn_density, prepare, AgeColoring, ColorMode, CompressionHue, DensityColoring,
+    age_brightness_factors, knn_density, prepare, AgeColoring, ColorMode, CompressionHue, DensityColoring,
     DispersionColoring, GasSplats, PrepConfig, SigmaReference, SizeByDensity,
 };
 
@@ -910,6 +910,7 @@ fn age_off_and_strength_zero_produce_identical_frame_data() {
             young: AGE_YOUNG,
             strength: 0.0,
             tau: 2.0,
+            boost: 0.0,
         }),
         ..sample_config()
     };
@@ -931,6 +932,7 @@ fn age_all_primordial_is_byte_identical_to_off() {
             young: AGE_YOUNG,
             strength: 1.0,
             tau: 3.0,
+            boost: 0.0,
         }),
         ..sample_config()
     };
@@ -950,6 +952,7 @@ fn age_tints_freshly_formed_stars_using_the_snapshot_time() {
             young: AGE_YOUNG,
             strength: 1.0,
             tau: 2.0,
+            boost: 0.0,
         }),
         ..sample_config()
     };
@@ -971,4 +974,70 @@ fn age_tints_freshly_formed_stars_using_the_snapshot_time() {
         [1.0, 0.4, 0.2],
         "primordial keeps its palette color"
     );
+}
+
+// --------------------------------------------------------------------------
+// Young-population luminosity boost (S3, unfurling-argent-arms).
+// --------------------------------------------------------------------------
+
+fn boosted(boost: f32, tau: f64) -> PrepConfig {
+    PrepConfig {
+        age: Some(AgeColoring {
+            young: AGE_YOUNG,
+            strength: 0.8,
+            tau,
+            boost,
+        }),
+        ..sample_config()
+    }
+}
+
+#[test]
+fn age_boost_zero_leaves_brightness_byte_identical() {
+    // boost = 0 with formed stars present: the brightness column must equal the
+    // age-off frame's bit for bit (the multiply-by-exactly-1.0 identity).
+    let mut state = sample_state();
+    state.formation_time = vec![State::PRIMORDIAL, 5.0, 4.0];
+    let off = PrepConfig {
+        age: None,
+        ..sample_config()
+    };
+    assert_eq!(
+        prepare(&state, &off).brightness,
+        prepare(&state, &boosted(0.0, 2.0)).brightness
+    );
+}
+
+#[test]
+fn age_boost_brightens_young_stars_and_fades_with_age() {
+    // now = 5.0 (sample_state's time). Particle 1 formed now (age 0) ⇒ ×(1 + boost);
+    // particle 2 formed at 3.0 (age 2 = tau) ⇒ ×(1 + boost·e^−1); particle 0 is
+    // primordial ⇒ untouched.
+    let mut state = sample_state();
+    assert_eq!(state.time, 5.0, "the fixture's snapshot time");
+    state.formation_time = vec![State::PRIMORDIAL, 5.0, 3.0];
+    let base = prepare(
+        &state,
+        &PrepConfig {
+            age: None,
+            ..sample_config()
+        },
+    )
+    .brightness;
+    let b = prepare(&state, &boosted(8.0, 2.0)).brightness;
+    assert_eq!(b[0], base[0], "primordial star untouched");
+    let rel = |got: f32, want: f32| ((got - want) / want).abs();
+    assert!(rel(b[1], base[1] * 9.0) < 1e-6, "fresh star ×9: {} vs {}", b[1], base[1]);
+    let faded = base[2] * (1.0 + 8.0 * (-1.0f32).exp());
+    assert!(rel(b[2], faded) < 1e-6, "age = tau ⇒ ×(1+8/e): {} vs {faded}", b[2]);
+}
+
+#[test]
+fn age_brightness_factors_are_exact_identity_for_primordial_and_zero_boost() {
+    let ft = [State::PRIMORDIAL, 1.0, 0.5];
+    assert_eq!(age_brightness_factors(&ft, 1.0, 0.0, 2.0), vec![1.0, 1.0, 1.0]);
+    let f = age_brightness_factors(&ft, 1.0, 4.0, 2.0);
+    assert_eq!(f[0], 1.0, "primordial ⇒ exactly 1");
+    assert_eq!(f[1], 5.0, "age 0 ⇒ 1 + boost");
+    assert!((f[2] - (1.0 + 4.0 * (-0.25f32).exp())).abs() < 1e-6);
 }

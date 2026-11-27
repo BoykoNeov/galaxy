@@ -122,6 +122,14 @@ pub struct AgeColoring {
     /// Fade timescale in sim-time: the tint decays as `exp(−age / tau)`. Must be
     /// `> 0` (validated by the scenario layer at S6).
     pub tau: f64,
+    /// Young-population luminosity boost (S3, unfurling-argent-arms): a star's
+    /// brightness is multiplied by `1 + boost · exp(−age / tau)`, so a just-formed
+    /// star is `1 + boost` times brighter per unit mass and fades back over the same
+    /// `tau` as its tint. Physically, a young population emits far more (blue)
+    /// light per unit mass than an old one. `0.0` is the bit-exact identity;
+    /// primordial stars (age = +∞) are untouched at any boost. Must be finite and
+    /// `≥ 0` (validated by the scenario layer).
+    pub boost: f32,
 }
 
 /// Configuration for the snapshot → frame-data map.

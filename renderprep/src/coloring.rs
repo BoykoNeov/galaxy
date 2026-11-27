@@ -209,6 +209,17 @@ pub fn age_colors(
         .collect()
 }
 
+/// Per-particle brightness factors for the young-population luminosity boost (S3):
+/// `1 + boost · exp(−(now − formation_time) / tau)`. A primordial star
+/// (`formation_time = −∞`) gets exactly `1.0` (the exponential is `+0.0`), and
+/// `boost = 0` gives exactly `1.0` everywhere, so multiplying by these factors is
+/// the bit-exact identity in both cases. `tau > 0` and `boost ≥ 0` are caller
+/// contracts (validated by the scenario layer).
+pub fn age_brightness_factors(formation_time: &[f64], now: f64, boost: f32, tau: f64) -> Vec<f32> {
+    let _ = (formation_time, now, boost, tau);
+    todo!("S3 young-population luminosity boost")
+}
+
 /// Star-formation-proxy hue shift (compression-triggered): lerp each base color
 /// toward `young` by `t = clamp(strength, 0, 1) · (1 − ρ0/max(ρ, ρ0))`.
 ///

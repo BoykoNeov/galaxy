@@ -22,7 +22,7 @@ pub mod interp;
 pub mod prepare;
 
 pub use coloring::{
-    age_colors, compression_colors, dispersion_colors, initial_radius_colors, RadialRamp,
+    age_brightness_factors, age_colors, compression_colors, dispersion_colors, initial_radius_colors, RadialRamp,
 };
 pub use density::{
     density_boost, density_sizes, knn_density, knn_neighbourhood, reference_knn_density,

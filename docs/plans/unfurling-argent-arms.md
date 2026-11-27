@@ -674,6 +674,18 @@ real galaxy) from that same start-up pile-up. Gate line 2 is what catches it.
   velocities in the full galaxy potential, the way the bulge is already drawn)
   before any bulge + gas run.
 - *Note:* the gas run uses ε = 0.02, the control ε = 0.01.
+- **Outcome at t = 8.8: the rule fired as written, and the run was kept going (user
+  call).** Two checks made afterwards show neither condition is decisive this early:
+  - *No arms yet is normal here.* The gas-free no-bulge control (`control_eps010`)
+    has no gate arms until t = 16. The bulge run shows them from t = 8.
+  - *The gas ring is not stuck.* In the radial gas profile, the outer gas peak follows
+    the star wave outward (0.83 → 1.53 for gas, 0.78 → 1.58 for stars, t = 4.0 → 8.0)
+    and fades. The inner "ring" is the rim of the central gas disc, which spreads back
+    out (R ≈ 0.47 at t = 5.6 → 0.73 at t = 8.8) into the gap the wave swept.
+  - *Score so far:* bar strength climbs from 2.4 to 9.2 (t = 6.4 → 8.8), 84% of the gas
+    is left, and on-arm young stars average 60% against the 65% line.
+  - The decision moves to the end of the run. If arms never form, fix H13 before
+    bulge + gas.
 
 **Tuning method, fixed now** (the merger's numbers do not carry over):
 - *Density threshold.* Set between the gas density at t = 0 and the arm peaks at

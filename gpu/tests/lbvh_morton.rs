@@ -210,8 +210,8 @@ fn gpu_single_particle() {
     assert_eq!(out.codes.len(), 1);
     assert_eq!(out.bbox_min, [2.0_f32, -3.0, 4.0]);
     assert_eq!(out.bbox_max, [2.0_f32, -3.0, 4.0]);
-    for a in 0..3 {
-        assert!(out.lanes[0][a] < 1024);
+    for &lane in &out.lanes[0] {
+        assert!(lane < 1024);
     }
     assert_eq!(out.codes[0], morton3(out.lanes[0]));
 }

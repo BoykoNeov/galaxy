@@ -50,8 +50,8 @@ pub fn initial_radius_colors(state: &State, ramp: &RadialRamp) -> Vec<[f32; 3]> 
 
     // Group particle indices by progenitor (a small dense id space — u16).
     let mut groups: Vec<(u16, Vec<usize>)> = Vec::new();
-    for i in 0..n {
-        let tag = state.progenitor[i].0;
+    for (i, p) in state.progenitor.iter().enumerate().take(n) {
+        let tag = p.0;
         match groups.iter_mut().find(|(t, _)| *t == tag) {
             Some((_, members)) => members.push(i),
             None => groups.push((tag, vec![i])),

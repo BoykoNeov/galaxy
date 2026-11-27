@@ -115,8 +115,8 @@ fn collisionless_rows_are_infinite() {
     pos.extend(random_points(45, 200, 3.0)); // 200 collisionless
     let vel = vec![DVec3::ZERO; pos.len()];
     let mut state = State::from_phase_space(pos, vel, vec![1.0; 500]);
-    for i in 0..n_gas {
-        state.kind[i] = Species::Gas;
+    for kind in &mut state.kind[..n_gas] {
+        *kind = Species::Gas;
     }
     // indices n_gas..500 stay Collisionless (the from_phase_space default).
 

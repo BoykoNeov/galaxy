@@ -122,8 +122,8 @@ fn uniform_velocity_has_exactly_zero_divergence() {
     // hard 0.0 ⇒ ∇·v is EXACTLY 0.0 (bit-exact, not a tolerance). Catches formula
     // bugs that happen to preserve the sign on the radial tests.
     let mut state = gas_lattice(6, 1.0);
-    for i in 0..state.len() {
-        state.vel[i] = DVec3::new(1.5, -0.7, 0.3);
+    for v in &mut state.vel {
+        *v = DVec3::new(1.5, -0.7, 0.3);
     }
     let f = sph_solver().sf_fields(&state);
     assert_eq!(

@@ -333,8 +333,8 @@ fn mixed_species_routing_adds_hydro_to_gas_only() {
     let mut vel = gas_vel.clone();
     vel.extend(std::iter::repeat_n(DVec3::ZERO, 40));
     let mut state = State::from_phase_space(pos.clone(), vel.clone(), vec![1.0; 160]);
-    for i in 0..120 {
-        state.kind[i] = Species::Gas;
+    for kind in &mut state.kind[..120] {
+        *kind = Species::Gas;
     }
 
     let mut solver = GravitySph::new(g, params, cfg.clone());
@@ -794,8 +794,8 @@ fn gravity_sph_accel_and_dudt_gas_only_matches_fused_hydro() {
     let pos = random_points(31, n, 4.0);
     let vel = random_points(32, n, 1.0);
     let mut state = gas_state(pos.clone(), vel.clone(), 1.0);
-    for i in 0..n {
-        state.u[i] = 0.3 + (i % 5) as f64 * 0.1;
+    for (i, u) in state.u.iter_mut().enumerate().take(n) {
+        *u = 0.3 + (i % 5) as f64 * 0.1;
     }
     let params = HydroParams {
         eos: Eos::Adiabatic { gamma: 5.0 / 3.0 },

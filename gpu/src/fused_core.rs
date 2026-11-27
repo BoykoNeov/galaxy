@@ -688,8 +688,8 @@ impl FusedCore {
             wide(n),
         );
         // Sort: NUM_PASSES single-invocation radix passes (ping-pong; result back in key_a/idx_a).
-        for p in 0..NUM_PASSES as usize {
-            pass(enc, "fused-radix", &self.radix_pl, &res.sort_bgs[p], 1);
+        for bg in &res.sort_bgs[..NUM_PASSES as usize] {
+            pass(enc, "fused-radix", &self.radix_pl, bg, 1);
         }
         // Gather sorted leaves, build the Karras tree, aggregate (after zeroing the visit counter).
         pass(

@@ -244,8 +244,8 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
         // 2. Re-tag the stellar mass down by (1 − f_gas): the gas carries that fraction
         //    of the total disk mass. Scaling mass AFTER the recenter cannot move any
         //    position, so the bit-identity of step 1 survives.
-        for i in n_halo..n_halo + n_disk {
-            s.mass[i] *= 1.0 - f;
+        for m in &mut s.mass[n_halo..n_halo + n_disk] {
+            *m *= 1.0 - f;
         }
 
         if n_gas == 0 {

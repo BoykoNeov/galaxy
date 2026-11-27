@@ -6,6 +6,11 @@
 //! is exactly `palette[progenitor]` and its brightness is exactly
 //! `brightness_per_mass * mass`.
 
+// Index loops over parallel per-particle arrays read clearer in these
+// assertions (the index is the particle id the messages print); clippy 1.100
+// started flagging them as needless_range_loop.
+#![allow(clippy::needless_range_loop)]
+
 use galaxy_core::{DVec3, ParticleId, Progenitor, Species, State};
 use galaxy_renderprep::{
     knn_density, prepare, AgeColoring, ColorMode, CompressionHue, DensityColoring,

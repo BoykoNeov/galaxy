@@ -293,12 +293,8 @@ fn below_threshold_never_converts() {
         seed: 3,
     };
     form_stars(&mut s, &rho, &div_v, 0.5, &cfg, 0);
-    for i in n / 2..n {
-        assert_eq!(
-            s.kind[i],
-            Species::Gas,
-            "ρ < ρ_thresh never converts at {i}"
-        );
+    for (i, kind) in s.kind.iter().enumerate().take(n).skip(n / 2) {
+        assert_eq!(*kind, Species::Gas, "ρ < ρ_thresh never converts at {i}");
     }
     assert!(
         (0..n / 2).any(|i| s.kind[i] == Species::Collisionless),
@@ -319,8 +315,8 @@ fn diverging_flow_never_converts() {
         seed: 5,
     };
     form_stars(&mut s, &rho, &div_v, 0.5, &cfg, 0);
-    for i in n / 2..n {
-        assert_eq!(s.kind[i], Species::Gas, "∇·v ≥ 0 never converts at {i}");
+    for (i, kind) in s.kind.iter().enumerate().take(n).skip(n / 2) {
+        assert_eq!(*kind, Species::Gas, "∇·v ≥ 0 never converts at {i}");
     }
     assert!(
         (0..n / 2).any(|i| s.kind[i] == Species::Collisionless),

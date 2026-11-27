@@ -22,6 +22,11 @@
 //! GPU-gated: these need a wgpu adapter. Without one, `GpuLbvhFlattener::new` returns
 //! `NoAdapter` and the tests fail loudly (matches the M4c/M4d/M4e convention).
 
+// Index loops over parallel per-particle arrays read clearer in these
+// assertions (the index is the particle id the messages print); clippy 1.100
+// started flagging them as needless_range_loop.
+#![allow(clippy::needless_range_loop)]
+
 use galaxy_core::DVec3;
 use galaxy_gpu::{GpuLbvhFlat, GpuLbvhFlattener};
 use galaxy_solvers::{

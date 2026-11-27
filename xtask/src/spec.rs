@@ -286,8 +286,8 @@ impl DiskCounts {
     }
 }
 
-/// Particle counts for a single disk galaxy (two species: halo + disk). Gas-free
-/// — the single-galaxy kind rejects `[model.gas]` in v1 (S1).
+/// Particle counts for a single disk galaxy: halo + stellar disk, plus SPH gas
+/// when the model carries `[model.gas]` (S3, unfurling-argent-arms).
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SingleDiskCounts {
@@ -297,12 +297,17 @@ pub struct SingleDiskCounts {
     #[serde(default)]
     pub halo: usize,
     pub disk: usize,
+    /// SPH gas particles (S3). Defaults to 0 so a gas-free scenario omits the key;
+    /// required positive when the model declares `[model.gas]`, and rejected as a
+    /// dead knob when it does not.
+    #[serde(default)]
+    pub gas: usize,
 }
 
 impl SingleDiskCounts {
-    /// Total particle count.
+    /// Total particle count (gas is 0 for a gas-free disk).
     pub fn total(&self) -> usize {
-        self.halo + self.disk
+        self.halo + self.disk + self.gas
     }
 }
 
@@ -2973,6 +2978,173 @@ mod tests {
         assert_eq!(s.state.mass, again.state.mass);
     }
 
+    // --- S3: gas on the single-galaxy kind (unfurling-argent-arms) -------------
+    //
+    // The single disk carries an isothermal SPH gas layer so dense gas in the arms
+    // can form stars. Gas splits the disk mass (same exponential), so the rotation
+    // curve is unchanged. The IC tags gas `Progenitor(4)` (its body-frame tag); the
+    // single kind re-tags it to 2 so the palette is [halo, disk, gas-born stars] —
+    // a formed star keeps its gas tag, so the palette MUST cover it or the newborn
+    // population wraps onto the black halo color.
+
+    const SPIRAL_GAS_FRACTION: f64 = 0.15;
+    const SPIRAL_GAS_CS: f64 = 0.1;
+
+    /// The `spiral` preset with a gas layer: `[model.gas]`, gas counts, a third
+    /// palette entry + ramp for gas-born stars, and a `[look.gas]`.
+    fn gas_spiral() -> String {
+        let spiral = preset("spiral").unwrap();
+        let s = edit(spiral, "disk = 40000", "disk = 40000\ngas = 8000");
+        let s = edit(&s, "disk = 5000", "disk = 5000\ngas = 1000");
+        let s = edit(
+            &s,
+            "palette = [[0.0, 0.0, 0.0], [1.0, 0.72, 0.45]]",
+            "palette = [[0.0, 0.0, 0.0], [1.0, 0.72, 0.45], [0.6, 0.75, 1.0]]",
+        );
+        let s = edit(
+            &s,
+            "\n[rig]\nkind",
+            "\n[[look.ramps]]\ninner = [0.6, 0.75, 1.0]\nouter = [0.6, 0.75, 1.0]\n\n[rig]\nkind",
+        );
+        format!(
+            "{s}
+[model.gas]
+fraction = {SPIRAL_GAS_FRACTION}
+sound_speed = {SPIRAL_GAS_CS}
+
+[look.gas]
+color = [0.4, 0.58, 1.0]
+emissivity = 20.0
+opacity = 100.0
+"
+        )
+    }
+
+    #[test]
+    fn single_galaxy_with_gas_builds_halo_disk_and_retagged_gas() {
+        let spec = parse_scenario_toml(&gas_spiral()).expect("a gas-rich single disk parses");
+        let (g, counts) = spiral_model(&spec);
+        let c = counts.quick;
+        let s = build_scenario(&spec, true);
+
+        assert_eq!(s.state.len(), c.halo + c.disk + c.gas, "halo + stars + gas rows");
+        let n_gas = s.state.kind.iter().filter(|k| **k == Species::Gas).count();
+        assert_eq!(n_gas, c.gas, "every declared gas particle is Species::Gas");
+        // Tags: halo 0, stars 1, gas 2 — and nothing else (no stray body-frame 4).
+        let count_tag = |t: u16| s.state.progenitor.iter().filter(|p| p.0 == t).count();
+        assert_eq!(
+            (count_tag(0), count_tag(1), count_tag(2)),
+            (c.halo, c.disk, c.gas)
+        );
+        for i in 0..s.state.len() {
+            assert_eq!(
+                s.state.kind[i] == Species::Gas,
+                s.state.progenitor[i].0 == 2,
+                "row {i}: gas and only gas carries tag 2"
+            );
+        }
+
+        // The gas-only runtime fields light up, with the ONE c_s.
+        assert_eq!(s.sound_speed, Some(SPIRAL_GAS_CS));
+        assert!(s.gas_look.is_some(), "[look.gas] threads through");
+
+        // Brightness unit = the STELLAR particle mass (gas took f of the disk mass),
+        // the same rule the gas-rich pair kind uses.
+        let unit_mass = (1.0 - SPIRAL_GAS_FRACTION) * g.disk_mass / c.disk as f64;
+        let expect = PEAK_BRIGHTNESS / unit_mass as f32;
+        assert!(
+            (s.prep.brightness_per_mass - expect).abs() <= 1e-4 * expect,
+            "brightness_per_mass {} != PEAK_BRIGHTNESS/stellar particle mass {expect}",
+            s.prep.brightness_per_mass
+        );
+        // Gas splits the disk mass: stars + gas = disk_mass.
+        let disk_mass: f64 = (0..s.state.len())
+            .filter(|&i| s.state.progenitor[i].0 != 0)
+            .map(|i| s.state.mass[i])
+            .sum();
+        assert!(
+            (disk_mass - g.disk_mass).abs() <= 1e-9 * g.disk_mass,
+            "stars + gas = {disk_mass}, expected the disk mass {}",
+            g.disk_mass
+        );
+    }
+
+    #[test]
+    fn single_galaxy_gas_threads_balsara_and_star_formation() {
+        let text = edit(
+            &gas_spiral(),
+            &format!("sound_speed = {SPIRAL_GAS_CS}"),
+            &format!("sound_speed = {SPIRAL_GAS_CS}\nbalsara = true"),
+        );
+        let text = format!(
+            "{text}
+[physics.star_formation]
+rho_thresh = 0.3
+efficiency = 0.05
+seed = 7
+"
+        );
+        let spec = parse_scenario_toml(&text).expect("gas + balsara + SF parses");
+        let s = build_scenario(&spec, true);
+        assert!(s.balsara, "[model.gas].balsara must reach the solver on the single kind");
+        let sf = s.sf.expect("[physics.star_formation] threads through");
+        assert_eq!((sf.rho_thresh, sf.efficiency, sf.seed), (0.3, 0.05, 7));
+    }
+
+    #[test]
+    fn single_galaxy_gas_rejects_the_unsafe_combinations() {
+        let gas = gas_spiral();
+        let spiral = preset("spiral").unwrap();
+        for (bad, needle, why) in [
+            (
+                edit(&gas, "gas = 1000", "gas = 0"),
+                "counts.gas",
+                "[model.gas] with no gas particles",
+            ),
+            (
+                edit(spiral, "disk = 5000", "disk = 5000\ngas = 1000"),
+                "gas",
+                "gas counts on a gas-free model — a dead knob",
+            ),
+            (
+                edit(
+                    &gas,
+                    "halo = { mass = 1.0, scale = 1.0 }",
+                    "halo = { mass = 1.0, scale = 1.0, rigid = true }",
+                )
+                .replace("halo = 80000", "halo = 0")
+                .replace("halo = 10000", "halo = 0"),
+                "rigid",
+                "the SPH composite is not wrapped in the external field",
+            ),
+            (
+                edit(
+                    &gas,
+                    &format!("sound_speed = {SPIRAL_GAS_CS}"),
+                    "sound_speed = 0.001",
+                ),
+                "Q_gas",
+                "a gas disk below Toomre Q = 1 fragments — the IC refuses it",
+            ),
+            (
+                edit(
+                    &gas,
+                    "[[look.ramps]]\ninner = [0.6, 0.75, 1.0]\nouter = [0.6, 0.75, 1.0]\n",
+                    "",
+                ),
+                "ramps",
+                "the ramp list must cover the gas-born progenitor too",
+            ),
+        ] {
+            let err = parse_scenario_toml(&bad).expect_err(why);
+            assert!(
+                err.contains(needle),
+                "rejected for the wrong reason ({why}): expected the message to name \
+                 `{needle}`, got `{err}`"
+            );
+        }
+    }
+
     /// String surgery on a preset, with the target asserted present: a `replace`
     /// whose pattern has drifted silently becomes a no-op, which would leave a
     /// "should reject" case testing the untouched preset instead of the mutation.
@@ -3065,6 +3237,10 @@ argument_deg = 90.0",
                 "argument_deg",
                 "same for the node-line azimuth",
             ),
+            // S3 lifted the v1 gas ban, so gas on the single kind is no longer an
+            // error by itself. What must STILL be refused is gas on the 2-entry
+            // palette: stars formed from gas keep the gas tag, and a palette that
+            // does not cover it would silently wrap them onto the black halo color.
             (
                 format!(
                     "{spiral}
@@ -3072,9 +3248,11 @@ argument_deg = 90.0",
 fraction = 0.3
 sound_speed = 0.1
 "
-                ),
-                "gas",
-                "gas on the single-galaxy kind (S3's subject, not S1's)",
+                )
+                .replace("disk = 40000", "disk = 40000\ngas = 8000")
+                .replace("disk = 5000", "disk = 5000\ngas = 1000"),
+                "palette",
+                "gas on the single kind with the gas-free 2-entry palette",
             ),
             // The two OTHER gas-presence predicates. Both are spelled "does the model
             // carry gas at all", so a new gas-free kind inherits them for free — but

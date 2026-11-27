@@ -140,9 +140,20 @@ struct GpuSplat {
 /// `GasSplats::Hidden` rows are the cases this skips. Filtering here, at
 /// upload, and not in `prepare`, keeps `FrameData` rows index-aligned across
 /// snapshots, which the Hermite subframe interpolation relies on.
-#[allow(dead_code)] // red: wired into render_frame_with_gas by the green commit
-fn gpu_splats(_frame: &FrameData) -> Vec<GpuSplat> {
-    todo!("braided-frame-relay P6: drop zero-emission rows")
+fn gpu_splats(frame: &FrameData) -> Vec<GpuSplat> {
+    (0..frame.len())
+        .filter_map(|i| {
+            let col = frame.color[i];
+            let b = frame.brightness[i];
+            let emissive = [col[0] * b, col[1] * b, col[2] * b];
+            (emissive != [0.0; 3]).then(|| GpuSplat {
+                pos: frame.pos[i].to_array(),
+                radius: frame.size[i],
+                emissive,
+                _pad: 0.0,
+            })
+        })
+        .collect()
 }
 
 /// Per-frame uniform: camera basis + projection parameters + splat-clamp policy.
@@ -1317,18 +1328,7 @@ impl Renderer {
         cfg: &RenderConfig,
     ) -> Result<HdrImage, RenderError> {
         // World-space instances: projection is the vertex shader's job.
-        let splats: Vec<GpuSplat> = (0..frame.len())
-            .map(|i| {
-                let col = frame.color[i];
-                let b = frame.brightness[i];
-                GpuSplat {
-                    pos: frame.pos[i].to_array(),
-                    radius: frame.size[i],
-                    emissive: [col[0] * b, col[1] * b, col[2] * b],
-                    _pad: 0.0,
-                }
-            })
-            .collect();
+        let splats = gpu_splats(frame);
 
         // Screen-space PSF cap (pinprick-starfield): a finite cap must be
         // positive under BOTH projections; `f32::INFINITY` is the documented

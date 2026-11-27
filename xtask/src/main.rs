@@ -93,8 +93,8 @@ use galaxy_solvers::sph::{
 use galaxy_solvers::BarnesHut;
 use galaxy_xtask::frame_sink::FrameSink;
 use galaxy_xtask::isolated_disk::{
-    backend_from_flags, halo_only_accelerations, radial_force_ratio, run_isolated_disk,
-    DiskBackend, HaloProfile,
+    backend_from_flags, radial_force_ratio, run_isolated_disk, spheroid_accelerations, DiskBackend,
+    HaloProfile,
 };
 use galaxy_xtask::simulate::simulate_snapshots;
 use galaxy_xtask::spec::{
@@ -1841,7 +1841,8 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     const USAGE: &str = "usage: isolated-disk <out_dir> [--n-disk N] [--n-halo N] \
          [--disk-mass M] [--halo-mass M] [--halo-scale A] [--scale-length RD] [--q Q] \
          [--rotations R] [--steps-per-rotation S] [--snapshots K] [--eps E] [--seed S] \
-         [--gpu] [--rigid-halo] [--halo plummer|hernquist] [--balance]";
+         [--gpu] [--rigid-halo] [--halo plummer|hernquist] [--balance] \
+         [--bulge-mass M --bulge-scale A]";
     let mut out: Option<PathBuf> = None;
     let (mut n_disk, mut n_halo) = (20_000_usize, 40_000_usize);
     // A near-maximal disk: the arms' energy source. The shipped presets' 0.15 is
@@ -1871,6 +1872,9 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
     // S0b's cusp-resolution probe: print the live halo's pull at the disk particles
     // against the analytic G M(<r)/r², then exit without running.
     let mut balance = false;
+    // S0c (unfurling-argent-arms.md): a hot Hernquist stellar bulge, mass M and
+    // scale radius A (`ExponentialDisk::with_bulge`). Both or neither.
+    let (mut bulge_mass, mut bulge_scale): (Option<f64>, Option<f64>) = (None, None);
 
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1903,6 +1907,20 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
             "--rigid-halo" => rigid_halo = true,
             "--halo" => profile = val("--halo")?.parse::<HaloProfile>()?,
             "--balance" => balance = true,
+            "--bulge-mass" => {
+                bulge_mass = Some(
+                    val("--bulge-mass")?
+                        .parse()
+                        .map_err(|_| "--bulge-mass must be a number")?,
+                )
+            }
+            "--bulge-scale" => {
+                bulge_scale = Some(
+                    val("--bulge-scale")?
+                        .parse()
+                        .map_err(|_| "--bulge-scale must be a number")?,
+                )
+            }
             other if out.is_none() => out = Some(PathBuf::from(other)),
             other => return Err(format!("unexpected argument `{other}`\n{USAGE}").into()),
         }
@@ -1939,6 +1957,16 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         )
         .into());
     }
+    let bulge = match (bulge_mass, bulge_scale) {
+        (None, None) => None,
+        (Some(m), Some(a)) if m.is_finite() && m > 0.0 && a.is_finite() && a > 0.0 => {
+            Some(Hernquist::new(G, m, a))
+        }
+        (Some(_), Some(_)) => {
+            return Err("--bulge-mass and --bulge-scale must be positive and finite".into())
+        }
+        _ => return Err(format!("--bulge-mass and --bulge-scale go together\n{USAGE}").into()),
+    };
     let r_max = 4.0 * scale_length;
     let p = IsolatedDiskRun {
         out,
@@ -1956,6 +1984,7 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         seed,
         rigid_halo,
         balance,
+        bulge,
     };
     match profile {
         HaloProfile::Plummer => {
@@ -1968,6 +1997,10 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
             let disk =
                 ExponentialDisk::new(disk_mass, scale_length, 0.1 * scale_length, r_max, halo)
                     .with_toomre_q(q);
+            let disk = match bulge {
+                Some(b) => disk.with_bulge(b),
+                None => disk,
+            };
             isolated_disk_go(&p, disk, halo, "Plummer", backend)
         }
         HaloProfile::Hernquist => {
@@ -1977,6 +2010,10 @@ fn isolated_disk_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
             let disk =
                 ExponentialDisk::new(disk_mass, scale_length, 0.1 * scale_length, r_max, halo)
                     .with_toomre_q(q);
+            let disk = match bulge {
+                Some(b) => disk.with_bulge(b),
+                None => disk,
+            };
             isolated_disk_go(&p, disk, halo, "Hernquist", backend)
         }
     }
@@ -1999,6 +2036,7 @@ struct IsolatedDiskRun {
     seed: u64,
     rigid_halo: bool,
     balance: bool,
+    bulge: Option<Hernquist>,
 }
 
 /// Sample, report and run (or `--balance`-probe) one isolated disk in `halo`.
@@ -2025,6 +2063,7 @@ fn isolated_disk_go<H: SphericalHalo>(
         seed,
         rigid_halo,
         balance,
+        bulge,
     } = *p;
     let r_max = 4.0 * scale_length;
 
@@ -2040,10 +2079,21 @@ fn isolated_disk_go<H: SphericalHalo>(
 
     let mut state = disk.sample(n_halo, n_disk, seed);
     let n = state.len();
+    let n_bulge = disk.bulge_particle_count(n_disk);
+    let bulge_line = match bulge {
+        Some(b) => format!(
+            "Hernquist M = {}, a = {} ({n_bulge} stars inside 50a, M_bulge(<{r_ref}) = {:.4})",
+            b.total_mass,
+            b.scale_radius,
+            b.enclosed_mass(r_ref)
+        ),
+        None => "none".to_string(),
+    };
     println!(
         "S0 isolated-disk (docs/plans/unfurling-argent-arms.md)\n\
          out            {}\n\
-         particles      {n} total ({n_disk} disk + {n_halo} halo)\n\
+         particles      {n} total ({n_disk} disk + {n_halo} halo + {n_bulge} bulge)\n\
+         bulge          {bulge_line}\n\
          disk           M = {disk_mass}, R_d = {scale_length}, r_max = {r_max}, Q_0 = {q}\n\
          halo           {} {halo_name} M = {halo_mass}, a = {halo_scale}  (disk/halo = {:.2}, \
              M_halo(<{r_ref}) = {:.4})\n\
@@ -2063,10 +2113,12 @@ fn isolated_disk_go<H: SphericalHalo>(
     );
 
     if balance {
-        // S0b's cusp-resolution probe. Binned like `arm-strength --rmax 1.746` so the
-        // rows line up with the arm readout; the pass line (>= 0.9 for r >= 0.1) is in
-        // the plan, fixed before the run.
-        let acc = halo_only_accelerations(&state, eps);
+        // S0b/S0c's centre-resolution probe: the live spheroid's (halo + bulge) pull
+        // at the disk and bulge particles over the analytic one. Two binnings: the
+        // `arm-strength --rmax 1.746` grid (rows line up with the arm readout) and a
+        // fine inner grid (10 bins over r < 0.5) that resolves a bulge cusp. Pass
+        // lines are in the plan, fixed before the run.
+        let acc = spheroid_accelerations(&state, eps);
         let (pos, acc): (Vec<_>, Vec<_>) = state
             .pos
             .iter()
@@ -2076,11 +2128,16 @@ fn isolated_disk_go<H: SphericalHalo>(
             .map(|((x, a), _)| (*x, *a))
             .unzip();
         let g = halo.g();
-        let bins = radial_force_ratio(&pos, &acc, |r| g * halo.enclosed_mass(r), 12, 1.746);
-        println!("HALO-ONLY PULL at the disk particles / analytic G M(<r)/r^2 (eps = {eps})");
-        println!("        r   count    ratio");
-        for b in bins {
-            println!("  {:7.3} {:7} {:8.4}", b.r, b.count, b.ratio);
+        let g_m = |r: f64| g * (halo.enclosed_mass(r) + bulge.map_or(0.0, |b| b.enclosed_mass(r)));
+        println!(
+            "SPHEROID PULL (halo + bulge) at the disk + bulge particles / analytic \
+             G M(<r)/r^2 (eps = {eps})"
+        );
+        for (n_bins, r_hi) in [(12, 1.746), (10, 0.5)] {
+            println!("        r   count    ratio     (r < {r_hi})");
+            for b in radial_force_ratio(&pos, &acc, g_m, n_bins, r_hi) {
+                println!("  {:7.3} {:7} {:8.4}", b.r, b.count, b.ratio);
+            }
         }
         return Ok(());
     }

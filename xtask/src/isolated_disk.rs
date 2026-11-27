@@ -112,18 +112,29 @@ pub fn radial_force_ratio(
 /// built on (whose disk part is a separate, shared spherical-approximation bias)
 /// at the disk and bulge positions — the S0b/S0c centre-resolution probe.
 /// `state` is not modified.
-pub fn spheroid_accelerations(_state: &State, _eps: f64) -> Vec<DVec3> {
-    todo!()
+pub fn spheroid_accelerations(state: &State, eps: f64) -> Vec<DVec3> {
+    use galaxy_core::Progenitor;
+    accelerations_from(state, eps, |p| p == Progenitor(0) || p == Progenitor(2))
 }
 
 /// Barnes-Hut accelerations on EVERY particle as if only the halo
 /// (`Progenitor(0)`) had mass. See [`spheroid_accelerations`] for the S0c
 /// generalisation that also keeps the bulge massive.
 pub fn halo_only_accelerations(state: &State, eps: f64) -> Vec<DVec3> {
-    use galaxy_core::{ForceSolver, Progenitor};
+    accelerations_from(state, eps, |p| p == galaxy_core::Progenitor(0))
+}
+
+/// Barnes-Hut accelerations on every particle with only the particles whose tag
+/// passes `massive` keeping their mass.
+fn accelerations_from(
+    state: &State,
+    eps: f64,
+    massive: impl Fn(galaxy_core::Progenitor) -> bool,
+) -> Vec<DVec3> {
+    use galaxy_core::ForceSolver;
     let mut probe = state.clone();
     for (m, p) in probe.mass.iter_mut().zip(&probe.progenitor) {
-        if *p != Progenitor(0) {
+        if !massive(*p) {
             *m = 0.0;
         }
     }

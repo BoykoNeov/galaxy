@@ -566,6 +566,153 @@ faint against the disk's shot noise — one colour, no gas — so this is a
 "spiral with a bulge" look, not a grand-design showpiece. Not shipped as a preset:
 that needs a scenario-level bulge (model + count + a third palette entry).
 
+## S3 — gas and star formation in the spiral (scope call 2026-11-27, gates fixed BEFORE the full run)
+
+**Ask.** The user, after the bulge movie: "all stars appear the same color, our aim
+is realistic looking spiral galaxy, so maybe gas and star formation in the arms (or
+just density of stars?), your call". Real spiral arms are blue because young,
+bright stars are born there from gas that the arms compress. Colouring old stars by
+density would fake that; the original scope call already chose "blue via STAR
+FORMATION (physical, not the cheap initial-radius ramp)". So: gas plus star
+formation. The density colouring stays the fallback if gas cannot be produced.
+
+**Model.** The `spiral` preset unchanged (40k disk stars, 80k Plummer halo, ε 0.02,
+dt 0.02, Q 1.2, seed `0x00C0FFEE`). It is NOT built on the bulge run, because a
+bulge cannot carry gas in v1. Added:
+- **Gas = 15% of the disk mass** (the Milky Way's gas is ~10–15% of its disk). It
+  takes that share of the same exponential, so the rotation curve is unchanged.
+- **8000 gas particles.** That makes a gas particle about as heavy as a star
+  particle (7.5e-6 vs 8.5e-6); unequal masses would heat the lighter species.
+- **Isothermal sound speed 0.04.** That gives v_c/c_s ≈ 20 (MW ≈ 22) and a gas
+  Toomre Q of 1.6 at its minimum (R = 0.26) and 2.6 at R = 1. That is cold enough
+  to respond to the arms; the IC refuses Q < 1.
+- **Balsara switch on.** Plain artificial viscosity reads shear as compression and
+  drives false inflow in a rotating disk (`../HURDLES.md` H4).
+
+Gas is tagged `Progenitor(2)` in the single kind (re-tagged from the IC's 4), and a
+star formed from gas keeps that tag. So the palette is [halo, disk, gas-born stars].
+
+**The timestep trap, closed by construction.** The adaptive gas driver sizes its
+step from the gas alone, with no cap. Warm, quiet gas would let the stars step far
+above the 0.02 that S0 measured as converged, and the disk would heat with no
+warning. First plan: `[sim.individual] mode = "hydro-only"` with
+`dt_base_cap = 0.02` (stars on the base rung at ≤ 0.02, gas subcycling below).
+**Measured too slow, replaced:** the probe below cost 152 s for the first
+interval on that driver against 64.5 s on the adaptive driver (which rebuilds
+the gravity tree once per step, not on every fine tick). So the adaptive driver
+gained a hard ceiling, `[sim.adaptive] dt_max` (default ∞ = byte-identical,
+TDD'd in `sim::plan_block`, shared by the CPU and GPU adaptive drivers), and
+the run uses `dt_max = 0.02`. Every step is then ≤ 0.02 for stars and gas alike.
+
+**Cost probe (full counts, 80 steps = 1.6 time units, `W:\temp\claude\spiral-gas\`).**
+On the individual driver: 427 s, with the second interval 1.8× the first while
+the gas settles. That is 7.6× the gas-free cost, ~3.6 h for 6 rotations, hence
+the switch. Two findings on the way:
+- *A latent IC bug:* `ExponentialDisk::sample_gas` never filled the `u` /
+  `formation_time` columns for gas rows (both newer than the sampler; the pair IC
+  rebuilds its State, so it never surfaced). Fixed, TDD.
+- *A hole at the disk centre at t = 0.8* (stars inside R < 0.1: 726 → 163) is
+  NOT the gas: the gas-free preset gives 161. It is a start-up swing of the
+  central stars that refills by t = 2. Logged under `../HURDLES.md` H13.
+
+The probe's gas also collapses vertically at the start: its sampled layer
+ignores the stars' and halo's pull, so z_rms(R < 1) goes 0.040 → 0.015 and the
+central gas density rises 5× by t = 1.6. That start-up surge is not arm
+compression. The density threshold is therefore read from the settled disk.
+
+**Threshold method changed (2026-11-27, before any SF run; pass lines
+unchanged).** A gas-only run cannot reach t ≈ 10–14 affordably: with nothing
+removing the densest gas, the step keeps shrinking. Intervals took about 65 s,
+181 s and 383 s; the solver's own per-particle limit at t = 1.6 is 0.0015.
+Measured with the real solver (`GravitySph` on the snapshots):
+- *Cost per force evaluation is flat* (0.69 → 0.74 s; gravity 0.47–0.54 s);
+  only the step count climbs.
+- *The step is set by a few hundred central gas particles:* the ring the
+  start-up swing throws out to R ≈ 0.2, which then crashes back in (t = 0.8–1.6),
+  and then gas falling into R ≈ 0.05 (t = 2.4). That is the `../HURDLES.md` H13
+  start-up, not the arms.
+
+Gas spiral filaments already exist by t = 2.4. So the threshold is read there:
+- gas density median 0.31;
+- p90 1.9;
+- the R = 0.3–0.6 band's p90 2.0;
+- the centre 3–8.
+
+ρ_thresh = 1.0 sits between the background and the arm peaks. Efficiency 0.05
+per free-fall time; age fade τ = 2. First a short run to t = 4, to check that the
+wall time per interval stops climbing and to see where stars form. Expected risk,
+written now: an early central burst (a blue centre at t ≈ 1–3, the opposite of a
+real galaxy) from that same start-up pile-up. Gate line 2 is what catches it.
+
+**Short run to t = 4 (`W:\temp\claude\spiral-gas\sf4\`, 2026-11-27).**
+- *Timing:* intervals of 61, 166, 345, 222 and 269 s. The SF run is slower than the
+  gas-only one at first, then stops climbing once the central knot is converted
+  (580 stars formed, 92.8% of the gas left).
+- *What formed:* by t = 3.2–4.0 the gas has gathered into a round ring, R ≈
+  0.45 → 0.6, with a hole in the middle, and the new stars sit on it. Not arms.
+
+**Gate script bug, found and fixed before any verdict (pass lines unchanged).**
+- *The bug:* `sf_gate.py` line 1 wrapped *twice* the angle difference into
+  −90°…+90° and then halved it. That can never exceed 45°, so every star counted
+  as on-arm, and the first reading of the short run said "100%".
+- *Fixed:* it now wraps the plain difference (the m = 2 fold) before the ±45° test.
+- *Null test (each young star given a random angle):* 42% and 54%, which is chance.
+- *Real reading after the fix:* 54% and 60%, also chance, as a ring should score.
+
+**The ring is the start-up wave (H13), and the gas-free disks shed it.**
+- *Comparison* (`ringcheck.png`): old stars of the gas-free control
+  (`denser-centre\control_eps010`) and of the bulge run (`denser-centre\bulge_120k`)
+  at t = 2–10.
+- *Both ring the same way:* a ring leaves the centre, crosses the disk (R ≈ 1.2 at
+  t = 6) and is gone by t = 8. In the bulge run a two-armed spiral starts at t = 10.
+
+**Stop rule for the full run (`sf48\`), fixed before its snapshots exist.**
+- *Moved from t = 6.4 to t = 8.8.* The gas-free disks still ring at t = 6, so the
+  earlier point could not tell the two cases apart.
+- *If at t = 8.8 the gas is still a closed ring and the gate finds no arms,* the gas
+  is holding the wave the stars shed. Then stop, and fix H13 (draw the halo's
+  velocities in the full galaxy potential, the way the bulge is already drawn)
+  before any bulge + gas run.
+- *Note:* the gas run uses ε = 0.02, the control ε = 0.01.
+
+**Tuning method, fixed now** (the merger's numbers do not carry over):
+- *Density threshold.* Set between the gas density at t = 0 and the arm peaks at
+  the first arm episode (t ≈ 10–14), read from the gas column of a gas-only run.
+- *Efficiency.* Chosen so the gas is not used up early: the depletion time should
+  be at least about twice the run.
+- *Age tint fade time.* A fraction of a rotation (about 2 of 8). With the merger's
+  6, young stars would drift off the arms and the blue would smear into a ring.
+
+**Gate (`W:\temp\claude\spiral-gas\sf_gate.py`).** Per snapshot:
+- Gate v2's bar end and arm run, read off the OLD stellar disk (tag 1).
+- *Young stars* = formed stars younger than the fade time.
+- *On-arm fraction* = the share of young stars, in bins beyond the bar's end out to
+  R = 1.237 where the old disk's A₂/floor ≥ 3, that lie within ±45° of the nearest
+  old-disk m=2 crest. A uniform spread gives 50%.
+
+Lines:
+1. **On the arms:** mean on-arm fraction ≥ 65%, over the snapshots with ≥ 30
+   counted young stars.
+2. **Keeps forming:** ≥ 25% of the formed mass forms after t = 24, and ≥ 30% of the
+   gas is left at t = 48.
+3. **The stellar arms survive:** gate v2 finds arms in ≥ 5/25 snapshots, S0's
+   own count.
+4. **Stars stay calibrated:** the base step never exceeds 0.02 (by construction;
+   confirmed from the run's step log).
+
+No energy line: isothermal gas is a heat bath, so total energy is not conserved by
+design.
+
+Readings fixed in advance:
+- **All pass** → a gas preset and the look pass: the age tint, a young-star
+  luminosity boost if the blue is too faint, and the gas look retuned for this
+  density regime.
+- **1 fails** → stars form, but not on the arms: tune the threshold before
+  anything else.
+- **2 fails** → efficiency down, or more gas.
+- **3 fails** → the gas changed the disk's dynamics; report it before anything is
+  shipped.
+
 ---
 
 ## Milestones after the gate

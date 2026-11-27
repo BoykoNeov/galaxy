@@ -331,10 +331,41 @@ the arms in between are far stronger and recur (11/25 snapshots vs 1/25).
   rotation in the halo; the disk is built on the analytic halo mass profile, which
   the contracted halo no longer matches. The S0c bulge (built in the full potential)
   rides the contraction (r50 −9.6%).
+- **The disk's centre swings out too (found 2026-11-27, S3).** Disk stars inside
+  R < 0.1 go 726 → 161 between t = 0 and t = 0.8 in the plain gas-free `spiral`
+  preset, so a face-on picture shows a hole at the centre. It refills by t = 2
+  (966 in the ε = 0.01 control). Likely the same root: the central stars' speeds
+  are set for a halo that then contracts under them. It first looked like a gas
+  bug; the gas-free run reproduces it to within 2 stars (161 vs 163). The gas
+  in the same runs empties from the centre in the same interval (159 → 7 inside
+  R < 0.1) and, being dissipative, may not refill the same way.
 - **Fix.** The same Eddington-in-the-total-potential construction the bulge already
   uses (`ExponentialDisk::bulge_distribution_function`), applied to the halo.
   Gate: halo r10 / r50 hold within 5% over the first rotation. It changes every
   disk preset's ICs, so the presets' reproduction gates move with it — a user call.
+
+## H14 — The SPH neighbour gather is all-pairs on a disk with a thin edge — OPEN, measured
+
+- **Evidence (2026-11-27, `plans/unfurling-argent-arms.md` S3).** Every SPH pass
+  (density at fixed h, forces, ∇·v, Balsara, the CFL bound) builds its hash grid
+  at `SUPPORT·h_max` and gathers within that radius for every particle. In the
+  gas-rich spiral (8000 gas), a few edge particles at r ≈ 2.5 have h ≈ 0.8, so each
+  particle gathers ~6000 neighbours against the ~49 it needs (123×). Measured cost:
+  gas adds ~0.22 s to a 0.47 s gravity evaluation (≈ 30% of a step), and the CFL
+  pass alone costs 0.8 s (run once per 16-step block).
+- **Why it is not urgent at 8k gas.** It is a flat overhead, not what made the run
+  slow (that was the step count, H13's central start-up). But it grows as N_gas²:
+  doubling the gas for sharper arms makes it 4× worse.
+- **Fix.** Return exactly the coupled pairs, `r ≤ 2·max(h_i, h_j)`, sorted
+  ascending: bin particles by h into a few classes, one grid per class, query
+  class c at `2·max(h_i, h_max,c)`, filter, merge, sort. Consumers already gate
+  each pair and kernels are exactly 0 beyond support, so sums keep the same terms
+  in the same order — bit-identical. Before building: pin current outputs
+  bit-for-bit on a cloud with a dense core plus a few far large-h particles (the
+  existing tests may not exercise wide reach), and check each kernel and gradient
+  is exactly 0 at and beyond 2h. Leave the density bisection's own occupancy
+  grid alone unless a profile points at it. A thinner gas IC layer (H7's gas
+  analogue) only cuts it 5×.
 
 ## H11 — Cosmology / PM / TreePM (the 10⁸ door) — PARKED
 

@@ -363,6 +363,48 @@ halo, and S3 (gas) builds on it. **Bar halved but arms < 5** → the centre
 over-stabilised the disk; the next knob (cooler Q or heavier disk) is the user's
 call. **Bar not halved** → the halo cusp is not enough; a stellar bulge is next.
 
+### S0b RESULT (measured 2026-11-27): **NO-GO** — the denser centre made the bar 3.3× STRONGER
+
+Run `W:\temp\claude\denser-centre\hernquist_120k` (1374 s, release, CPU),
+readouts `hernquist_detail.txt` / `baseline_plummer_detail.txt`, face-on montage
+`faceon.png` beside them.
+
+**Validity — both checks pass.** Halo-only pull / analytic, Hernquist: 0.967 at
+r = 0.218, 0.997–1.011 from 0.364 out (Plummer: 0.92 inner bin, 0.96–1.006 beyond).
+The innermost bin (r < 0.146, ~3.5% of the disk) gets **0.79** — the softening
+deficit on a 1/r cusp, inside the pre-registered r ≥ 0.1 cut, far from the
+several-fold collapse of an unresolved cusp. Energy: worst |ΔE/E| = 8.3e-4,
+bounded and oscillating (−7.6e-4 → −2.1e-4 → −6.0e-4), so the matched `dt` (same
+T_orb, 0.02003) still holds.
+
+| quantity (t ≥ 34, 8 snapshots) | Plummer baseline | Hernquist | GO needs |
+| --- | --- | --- | --- |
+| BAR: A₂/floor at R = 0.218 | 9.54 | **31.76** | ≤ 4.8 — **FAIL** |
+| ARMS: max A₂/floor, R = 0.655–1.237 | 6.78 | 35.24 | ≥ 5.0 — passes, but **is the bar** |
+| TRAIL: net-trailing snapshots | 6/8 | 7/8 | ≥ 5/8 — passes, but **is the bar** |
+
+**ARMS and TRAIL pass on paper and must not be read as arms.** At t = 48 the m = 2
+phase is FLAT (1.94–2.05 rad) from R = 0.07 out to R = 0.95: a single straight bar
+of amplitude 0.6 reaching ~2 R_d, i.e. into the very bins the gate reserved for
+arms; its "trailing" sums are −0.3…−0.7 rad of near-flat phase. The gate was
+written for S0's short bar and could not tell a long bar from arms — a lesson for
+the next gate: require WINDING (|Δphase| across the arm bins), not just a sign.
+The disk also ran much hotter (mean σ_R 0.342 vs 0.233 at t = 48).
+
+**What it did instead — the unexpected part.** The Hernquist disk grows a
+**clean two-armed grand-design trailing spiral** first: at t = 10 the phase winds
+1.58 → 0.15 rad over R = 0.5–1.5 at 9–25× the floor, and the face-on map at t = 12
+(1.5 rotations) is the textbook two-armed spiral the baseline never shows. Then it
+goes spiral (t ≈ 8–14) → ring + bar (t ≈ 24) → long thin bar (t ≥ 34). That is the
+Athanassoula & Misiriotis (2002) prior from the plan coming true: a concentrated
+halo first holds the bar back and lets the disk's own spiral modes grow, then
+feeds the bar angular momentum until it dominates.
+
+**Reading, as fixed in advance:** bar not halved ⇒ the halo cusp is not the
+lever; a hot **stellar bulge** is the next physics lever. The spiral phase found
+here is a second, cheaper route to the picture (a movie window over the spiral
+phase); which to take is the user's call.
+
 ---
 
 ## Milestones after the gate

@@ -29,6 +29,15 @@ const R_MAX: f64 = 2.0;
 const HALO_MASS: f64 = 0.7662;
 const BULGE_MASS: f64 = 0.1;
 const BULGE_A: f64 = 0.1;
+/// Bulge stars are drawn only inside r_t = 50 a. An untruncated Hernquist tail puts
+/// a few of 10k stars at r ~ 1e3, which drags a plain-mean recentre off by ~a (the
+/// first green attempt measured the median radius 20% high). Inside r_t the
+/// profile is exact, and the undrawn outer shell exerts no force there.
+const R_T: f64 = 50.0 * BULGE_A;
+/// Hand formula: fraction of the Hernquist mass inside r_t, (r_t / (r_t + a))².
+fn f_t() -> f64 {
+    (R_T / (R_T + BULGE_A)).powi(2)
+}
 
 fn halo() -> Plummer {
     Plummer::new(G, HALO_MASS, 1.0)
@@ -129,7 +138,10 @@ const SEED: u64 = 0x00C0_FFEE;
 fn bulge_stars_are_appended_with_the_disk_star_mass() {
     let d = disk();
     let n_bulge = d.bulge_particle_count(N_DISK);
-    assert_eq!(n_bulge, 1_000, "round(0.1 / (0.4 / 4000))");
+    // 1000 stars of the disk-star mass would carry the whole bulge; only the
+    // fraction inside r_t is drawn: round(1000 * (50/51)^2) = 961.
+    assert_eq!(n_bulge, (1_000.0 * f_t()).round() as usize);
+    assert_eq!(n_bulge, 961);
     assert_eq!(bare_disk().bulge_particle_count(N_DISK), 0);
     assert_eq!(bare_disk().bulge(), None);
     assert_eq!(d.bulge(), Some(bulge()));
@@ -149,8 +161,11 @@ fn bulge_stars_are_appended_with_the_disk_star_mass() {
     }
     let m_disk = s.mass[N_HALO];
     for &m in &s.mass[N_HALO + N_DISK..] {
-        assert!((m - BULGE_MASS / n_bulge as f64).abs() < 1e-18);
-        assert!((m / m_disk - 1.0).abs() < 1e-12, "bulge {m} vs disk {m_disk}");
+        assert!((m - BULGE_MASS / 1_000.0).abs() < 1e-18);
+        assert!(
+            (m / m_disk - 1.0).abs() < 1e-12,
+            "bulge {m} vs disk {m_disk}"
+        );
     }
     let ids: Vec<u64> = s.id.iter().map(|i| i.0).collect();
     assert_eq!(ids, (0..s.len() as u64).collect::<Vec<_>>());
@@ -165,7 +180,9 @@ fn halo_and_disk_positions_are_bit_identical_to_the_bulge_free_disk() {
     assert_eq!(&with.pos[..n], &without.pos[..], "positions must not move");
     assert_eq!(&with.mass[..n], &without.mass[..]);
     // The disk's VELOCITIES must change — it now orbits in a deeper potential.
-    let moved = (N_HALO..n).filter(|&i| with.vel[i] != without.vel[i]).count();
+    let moved = (N_HALO..n)
+        .filter(|&i| with.vel[i] != without.vel[i])
+        .count();
     assert!(moved > N_DISK / 2, "only {moved} disk velocities changed");
 }
 
@@ -180,10 +197,25 @@ fn the_bulge_is_recentred_on_its_own() {
     assert!(mom.length() < 1e-12, "bulge momentum {mom:?}");
 }
 
+#[test]
+fn no_bulge_star_is_drawn_beyond_the_truncation_radius() {
+    let s = disk().sample(0, 40_000, SEED);
+    let r_far = s.pos[40_000..]
+        .iter()
+        .map(|x| x.length())
+        .fold(0.0, f64::max);
+    // Recentring moves stars by at most the (tiny) mean offset.
+    assert!(r_far <= 1.01 * R_T, "farthest bulge star at r = {r_far}");
+    assert!(
+        r_far > 0.5 * R_T,
+        "the tail up to r_t should be populated: {r_far}"
+    );
+}
+
 // --- 4. equilibrium -----------------------------------------------------------
 
 /// Bulge-only sample big enough for 3-7% dispersion statistics: 40k disk stars at
-/// 1e-5 each => 10k bulge stars. No halo particles (the halo's pull is analytic in
+/// 1e-5 each => 10k-star bulge mass, 9612 drawn inside r_t. No halo particles (the halo's pull is analytic in
 /// the potential the bulge was built in, whether or not it is sampled).
 fn big_bulge() -> Vec<(DVec3, DVec3)> {
     let d = disk();
@@ -194,11 +226,16 @@ fn big_bulge() -> Vec<(DVec3, DVec3)> {
 #[test]
 fn bulge_half_mass_radius_is_hernquist() {
     let mut r: Vec<f64> = big_bulge().iter().map(|(x, _)| x.length()).collect();
-    assert_eq!(r.len(), 10_000);
+    assert_eq!(r.len(), 9_612);
     r.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let median = r[r.len() / 2];
-    let want = (1.0 + 2f64.sqrt()) * BULGE_A;
-    assert!((median / want - 1.0).abs() < 0.03, "median {median} vs {want}");
+    // Median of the truncated profile: M(<r)/M = f_t / 2, so r/(r+a) = sqrt(f_t/2).
+    let q = (f_t() / 2.0).sqrt();
+    let want = BULGE_A * q / (1.0 - q);
+    assert!(
+        (median / want - 1.0).abs() < 0.03,
+        "median {median} vs {want}"
+    );
 }
 
 /// Isotropic Jeans oracle: sigma_r^2(r) = (1/rho_b) Int_r^inf rho_b G M_tot / r'^2 dr',

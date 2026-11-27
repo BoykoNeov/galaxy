@@ -302,6 +302,69 @@ path textually untouched."
 
 ---
 
+## S0b — the denser-centre lever (scope call 2026-11-27, gate fixed BEFORE the run)
+
+**Ask.** "Work on the proper representation of a spiral galaxy." The shipped
+`spiral` render is faithful to its data (H12): a strong bar with faint arms. So the
+gap is physics, not look. Of the levers listed above, the user chose the **denser
+centre first**, measured, with gas + star formation (S3) to follow on whichever
+disk wins.
+
+**Why it should work.** The shipped Plummer halo is CORED, so the inner disk is
+disk-dominated: inside R = 0.25 the disk outweighs the halo **2.5 : 1**. A
+self-gravity-dominated centre is exactly what goes bar-unstable. Swap in a
+**Hernquist** halo (ρ ∝ 1/r cusp) with the *same* total mass and the *same* mass
+inside R = 2R_d = 1, and only the centre changes:
+
+| R | Plummer a = 1: M_halo(<R) | Hernquist b = 0.6818: M_halo(<R) | disk M(<R) | disk : halo, Plummer → Hernquist |
+| --- | --- | --- | --- | --- |
+| 0.25 | 0.0143 | 0.0720 | 0.0361 | 2.5 → **0.50** |
+| 0.5 | 0.0894 | 0.1790 | 0.1057 | 1.18 → **0.59** |
+| 1.0 | 0.3536 | 0.3536 | 0.2376 | 0.67 → 0.67 (matched) |
+
+b solves r²/(r+b)² = r³/(r²+a²)^{3/2} at r = 1, a = 1: b = 2^{3/4} − 1 = 0.6818.
+Matching at R = 1 keeps the outer rotation curve, the orbital period (so `dt`),
+and the outer disk's self-gravity — the part that swing-amplifies arms — unchanged.
+
+**Honest prior.** Not a sure thing. A concentrated *live* halo also has more
+resonant material to absorb a bar's angular momentum, which in long runs can make
+bars *stronger* (Athanassoula & Misiriotis 2002); the cusp delays bar growth, and
+whether that delay outlasts 6 rotations is what is being measured. A separate
+stellar bulge is the next lever if this one fails.
+
+**The run.** `isolated-disk --halo hernquist --halo-scale 0.6818`, everything else
+S0's 120k GO rung: 40k disk + 80k halo, M_d 0.4, R_d 0.5, Q 1.2, ε 0.02, seed
+`0x00C0FFEE`, 6 rotations at 400 steps/rotation. The disk *positions* are the
+baseline's exactly (independent seed stream); only the halo and the disk
+velocities built on it differ. **Baseline** = the retained S0 120k live run
+(`M:\claud_projects\temp\s0_n120k`), not re-run.
+
+**Validity checks (must pass, or the arm numbers mean nothing):**
+
+- *Cusp resolved.* `isolated-disk --balance`: the halo-only Barnes-Hut pull at the
+  disk particles over the analytic G M(<r)/r². Pass: ≥ 0.9 in every bin with
+  r ≥ 0.1 (5 ε). A low-resolution cusp pulls several-fold too weakly and the disk
+  flies apart (memory `cuspy-live-halo-disk-needs-resolved-cusp`).
+- *Timestep still converged.* `arm-strength --energy`: |ΔE/E| stays ≤ 1e-3 and
+  oscillates rather than climbs (the cusp shortens central orbit times, so S0's
+  dt calibration does not automatically carry over).
+
+**Gate** — `arm-strength --rmax 1.746 --detail 25`, read over the last third of
+the run (t ≥ 34, 8 snapshots) by the script in the run directory:
+
+| quantity | baseline (Plummer) | GO needs |
+| --- | --- | --- |
+| BAR: mean A₂/floor at R = 0.218 | 9.54 | **≤ 4.8** (halved) |
+| ARMS: mean of max A₂/floor over R = 0.655–1.237 | 6.78 | **≥ 5.0** |
+| TRAIL: snapshots with net-trailing phase over the arm bins | 6/8 | **≥ 5/8** |
+
+Readings fixed in advance: **GO** → a `spiral`-variant preset on the Hernquist
+halo, and S3 (gas) builds on it. **Bar halved but arms < 5** → the centre
+over-stabilised the disk; the next knob (cooler Q or heavier disk) is the user's
+call. **Bar not halved** → the halo cusp is not enough; a stellar bulge is next.
+
+---
+
 ## Milestones after the gate
 
 Everything below is **contingent on S0**, and S0's result may reorder it.

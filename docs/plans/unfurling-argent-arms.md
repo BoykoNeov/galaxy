@@ -678,6 +678,11 @@ real galaxy) from that same start-up pile-up. Gate line 2 is what catches it.
   call).** Two checks made afterwards show neither condition is decisive this early:
   - *No arms yet is normal here.* The gas-free no-bulge control (`control_eps010`)
     has no gate arms until t = 16. The bulge run shows them from t = 8.
+  - *But the no-bulge galaxy barely makes arms at all.* Over the whole run the
+    gas-free control finds arms at only 4 of 25 checks (t = 16, 30, 44, 48), below
+    the 5-of-25 line. The gas-free bulge run finds them at 16 of 25. So if `sf48`
+    fails the arms line, that is the galaxy, not the gas. The bulge + gas run is
+    the real test of whether gas sharpens arms.
   - *The gas ring is not stuck.* In the radial gas profile, the outer gas peak follows
     the star wave outward (0.83 → 1.53 for gas, 0.78 → 1.58 for stars, t = 4.0 → 8.0)
     and fades. The inner "ring" is the rim of the central gas disc, which moves slowly

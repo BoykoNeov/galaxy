@@ -131,6 +131,20 @@ struct GpuSplat {
     _pad: f32,
 }
 
+/// The frame's GPU instances, in frame order, with every **zero-emission** row
+/// dropped (braided-frame-relay P6). A black splat contributes exactly `+0.0`
+/// to an additive `Rgba32Float` target and its transmittance only ever scales
+/// its own (zero) emission, so dropping it cannot change a pixel; keeping the
+/// survivors in order keeps the blend sequence of every lit pixel unchanged.
+/// The spiral's hidden halo (two thirds of its splats) and the SF
+/// `GasSplats::Hidden` rows are the cases this skips. Filtering here, at
+/// upload, and not in `prepare`, keeps `FrameData` rows index-aligned across
+/// snapshots, which the Hermite subframe interpolation relies on.
+#[allow(dead_code)] // red: wired into render_frame_with_gas by the green commit
+fn gpu_splats(_frame: &FrameData) -> Vec<GpuSplat> {
+    todo!("braided-frame-relay P6: drop zero-emission rows")
+}
+
 /// Per-frame uniform: camera basis + projection parameters + splat-clamp policy.
 /// All vec4-aligned; the layout mirrors the WGSL `Uniforms` struct exactly.
 #[repr(C)]
@@ -1889,3 +1903,47 @@ const ADDITIVE: wgpu::BlendComponent = wgpu::BlendComponent {
     dst_factor: wgpu::BlendFactor::One,
     operation: wgpu::BlendOperation::Add,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    fn frame(rows: &[([f32; 3], f32)]) -> FrameData {
+        let mut f = FrameData::default();
+        for (i, &(color, brightness)) in rows.iter().enumerate() {
+            f.pos.push(Vec3::new(i as f32, 0.0, 0.0));
+            f.color.push(color);
+            f.size.push(0.1 + i as f32);
+            f.brightness.push(brightness);
+        }
+        f
+    }
+
+    /// Black rows (zero brightness OR a black colour) are dropped; every row
+    /// with any non-zero channel survives, however faint, in frame order.
+    #[test]
+    fn gpu_splats_drops_zero_emission_rows_and_keeps_order() {
+        let f = frame(&[
+            ([1.0, 0.5, 0.25], 2.0),  // 0 lit
+            ([1.0, 1.0, 1.0], 0.0),   // 1 black by brightness
+            ([0.0, 0.0, 0.0], 3.0),   // 2 black by colour
+            ([0.0, 0.0, 1e-30], 1.0), // 3 faint, one channel: kept
+            ([0.0, 0.0, 0.0], 0.0),   // 4 black both ways
+            ([0.2, 0.0, 0.0], 1.0),   // 5 lit
+        ]);
+        let s = gpu_splats(&f);
+        let xs: Vec<f32> = s.iter().map(|g| g.pos[0]).collect();
+        assert_eq!(xs, vec![0.0, 3.0, 5.0], "surviving rows, in order");
+        assert_eq!(s[0].emissive, [2.0, 1.0, 0.5]);
+        assert_eq!(s[0].radius, 0.1);
+        assert_eq!(s[1].emissive, [0.0, 0.0, 1e-30]);
+        assert_eq!(s[2].radius, 5.1);
+    }
+
+    #[test]
+    fn gpu_splats_of_an_all_black_frame_is_empty() {
+        let f = frame(&[([1.0; 3], 0.0), ([0.0; 3], 1.0)]);
+        assert!(gpu_splats(&f).is_empty());
+    }
+}

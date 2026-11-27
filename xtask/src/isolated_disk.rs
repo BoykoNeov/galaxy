@@ -16,12 +16,74 @@
 
 use std::path::Path;
 
-use galaxy_core::{LeapfrogKdk, State, StaticBackground};
+use std::str::FromStr;
+
+use galaxy_core::{DVec3, LeapfrogKdk, State, StaticBackground};
 use galaxy_ic::{Plummer, RigidHalo};
 use galaxy_sim::{run, DirectorySink, RunSummary, SimConfig};
 use galaxy_solvers::{BarnesHut, ExternalField};
 
 use crate::{G, THETA};
+
+/// The live halo's density profile (`--halo`). S0b (`unfurling-argent-arms.md`):
+/// the cored Plummer halo leaves the inner disk self-gravity-dominated, which is
+/// what goes bar-unstable; a cuspy Hernquist halo of the same mass inside 2R_d
+/// makes the centre halo-dominated while leaving the outer disk unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HaloProfile {
+    /// Cored ρ ∝ (1 + r²/a²)^(−5/2) — S0's baseline.
+    Plummer,
+    /// Cuspy ρ ∝ 1/(r (r + a)³) — the S0b denser centre.
+    Hernquist,
+}
+
+impl FromStr for HaloProfile {
+    type Err = String;
+
+    /// `plummer` or `hernquist`; anything else is an error naming both.
+    fn from_str(_s: &str) -> Result<Self, String> {
+        todo!()
+    }
+}
+
+/// One spherical-radius bin of [`radial_force_ratio`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ForceRatioBin {
+    /// Bin centre radius.
+    pub r: f64,
+    /// Targets that fell in the bin.
+    pub count: usize,
+    /// Mean of (inward radial acceleration) / (G M(<r) / r²) over the bin's targets;
+    /// `NaN` when the bin is empty.
+    pub ratio: f64,
+}
+
+/// How much of the analytic spherical pull a force field actually delivers, per
+/// spherical-radius bin about the origin.
+///
+/// For each target `i` with `0 < |pos[i]| < r_max`, the inward radial component
+/// `−acc[i]·r̂` is divided by `g_m_enc(r) / r²` (`g_m_enc` returns G·M(<r)); the bins
+/// are `n_bins` equal widths over `[0, r_max)`. Tangential acceleration is ignored —
+/// a spherical field has none, and the question is only "is the cusp's pull there".
+pub fn radial_force_ratio(
+    _pos: &[DVec3],
+    _acc: &[DVec3],
+    _g_m_enc: impl Fn(f64) -> f64,
+    _n_bins: usize,
+    _r_max: f64,
+) -> Vec<ForceRatioBin> {
+    todo!()
+}
+
+/// Barnes-Hut accelerations on EVERY particle of `state` as if only the halo
+/// (`Progenitor(0)`) had mass: the disk particles become massless test points that
+/// feel the halo and pull on nothing. This isolates the live halo's force at the
+/// disk positions — the S0b cusp-resolution probe — from the disk's own gravity
+/// (whose spherical approximation in the IC rotation curve is a separate, shared
+/// bias). `state` is not modified.
+pub fn halo_only_accelerations(_state: &State, _eps: f64) -> Vec<DVec3> {
+    todo!()
+}
 
 /// Which force field the isolated-disk run integrates under.
 ///

@@ -123,7 +123,7 @@ fn luminance(p: [f32; 3]) -> f32 {
 /// borders (the same edge handling and kernel as [`crate::bloom`]). The kernel is
 /// normalized, so a constant field blurs to a constant — the surround of a flat
 /// region is that region's value.
-fn blur_scalar(field: &[f32], w: usize, h: usize, kernel: &[f32]) -> Vec<f32> {
+pub(crate) fn blur_scalar(field: &[f32], w: usize, h: usize, kernel: &[f32]) -> Vec<f32> {
     use crate::bloom::reflect;
     let r = (kernel.len() / 2) as i64;
     // Rows.

@@ -12,6 +12,8 @@
 
 mod bloom;
 mod local;
+#[cfg(test)]
+mod serial_oracle;
 
 pub use bloom::{bloom, BloomConfig};
 pub use local::{apply_local_tonemap, local_gain, LocalToneConfig};
@@ -237,6 +239,18 @@ fn out_quantize(slot: &mut u16, srgb: f32) {
     *slot = (srgb.clamp(0.0, 1.0) * u16::MAX as f32 + 0.5) as u16;
 }
 
+/// Tonemap every pixel of a row-major `width`-wide image to a 16-bit sRGB
+/// triple, packed big-endian (the PNG sample layout): 6 bytes per pixel.
+pub(crate) fn pack_be16(px: &[[f32; 3]], _width: usize, cfg: &GradeConfig) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(px.len() * 6);
+    for p in px {
+        for sample in tonemap(*p, cfg) {
+            bytes.extend_from_slice(&sample.to_be_bytes());
+        }
+    }
+    bytes
+}
+
 /// Grade an in-memory linear-HDR frame (row-major RGB, `width × height`) to the
 /// encoded bytes of a 16-bit sRGB PNG — the same pipeline as [`grade_file`]
 /// (bloom → local tone → exposure/tone-curve/quantize) without the EXR round
@@ -274,13 +288,7 @@ pub fn grade_pixels(
         px = apply_local_tonemap(&px, width, height, cfg.exposure, local_cfg);
     }
 
-    // Tonemap each pixel to a 16-bit sRGB triple, packed big-endian for PNG.
-    let mut bytes = Vec::with_capacity(width * height * 6);
-    for p in &px {
-        for sample in tonemap(*p, cfg) {
-            bytes.extend_from_slice(&sample.to_be_bytes());
-        }
-    }
+    let bytes = pack_be16(&px, width, cfg);
 
     let mut out = Vec::new();
     {

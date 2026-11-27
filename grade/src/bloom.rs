@@ -128,7 +128,7 @@ pub fn bloom(pixels: &[[f32; 3]], width: usize, height: usize, cfg: &BloomConfig
 /// fine pixel 2X (no half-pixel drift) and gathers `¼·f(2X−1) + ½·f(2X) +
 /// ¼·f(2X+1)` per dimension, with symmetric-reflected borders — a convex
 /// combination, so constants reduce to constants exactly.
-fn reduce(img: &[[f32; 3]], w: usize, h: usize) -> (Vec<[f32; 3]>, usize, usize) {
+pub(crate) fn reduce(img: &[[f32; 3]], w: usize, h: usize) -> (Vec<[f32; 3]>, usize, usize) {
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     // Rows: w → cw.
     let mut rows = vec![[0.0f32; 3]; cw * h];
@@ -165,7 +165,13 @@ fn reduce(img: &[[f32; 3]], w: usize, h: usize) -> (Vec<[f32; 3]>, usize, usize)
 /// pixel 2X copies tap X; fine pixel 2X+1 averages taps X and X+1 (reflected at
 /// the even-target edge) — convex combinations, so constants expand to constants
 /// exactly, and a monotone halo stays monotone and blockless.
-fn expand(img: &[[f32; 3]], cw: usize, ch: usize, tw: usize, th: usize) -> Vec<[f32; 3]> {
+pub(crate) fn expand(
+    img: &[[f32; 3]],
+    cw: usize,
+    ch: usize,
+    tw: usize,
+    th: usize,
+) -> Vec<[f32; 3]> {
     // Rows: cw → tw.
     let mut rows = vec![[0.0f32; 3]; tw * ch];
     for y in 0..ch {
@@ -201,7 +207,7 @@ fn expand(img: &[[f32; 3]], cw: usize, ch: usize, tw: usize, th: usize) -> Vec<[
 /// Separable Gaussian convolution (gather) with symmetric-reflected borders. The
 /// kernel is normalized, so every output is a convex combination — constants blur
 /// to constants (to kernel-normalization fp), and no flux piles up at the edges.
-fn blur(img: &[[f32; 3]], w: usize, h: usize, kernel: &[f32]) -> Vec<[f32; 3]> {
+pub(crate) fn blur(img: &[[f32; 3]], w: usize, h: usize, kernel: &[f32]) -> Vec<[f32; 3]> {
     let r = (kernel.len() / 2) as i64;
     // Rows.
     let mut rows = vec![[0.0f32; 3]; w * h];
@@ -248,7 +254,7 @@ pub(crate) fn reflect(i: i64, n: usize) -> usize {
 /// images with identical value multisets (e.g. translated halos) produce the
 /// bit-identical sum — the flux renormalizer must not depend on WHERE the flux
 /// sits, or translation equivariance would break in the last ulp.
-fn sorted_flux(px: &[[f32; 3]]) -> f64 {
+pub(crate) fn sorted_flux(px: &[[f32; 3]]) -> f64 {
     let mut v: Vec<f32> = px.iter().flat_map(|p| p.iter().copied()).collect();
     v.sort_unstable_by(f32::total_cmp);
     v.iter().map(|&c| c as f64).sum()

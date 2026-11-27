@@ -12,8 +12,8 @@ use galaxy_xtask::spec::{
     build_scenario, parse_scenario_toml, preset, DiskCounts, ModelSpec, Rig, RigSpec, ScenarioSpec,
 };
 use galaxy_xtask::{
-    DENSITY_K, DENSITY_STRENGTH, FRAME_H, FRAME_W, G, PEAK_BRIGHTNESS, QUICK_H, QUICK_W,
-    SIZE_MAX_FRAC, SIZE_MIN_FRAC, SUBFRAMES,
+    DEFAULT_LOCAL_RADIUS, DENSITY_K, DENSITY_STRENGTH, FRAME_H, FRAME_W, G, PEAK_BRIGHTNESS,
+    QUICK_H, QUICK_W, SIZE_MAX_FRAC, SIZE_MIN_FRAC, SUBFRAMES,
 };
 
 fn parse_preset(name: &str) -> ScenarioSpec {
@@ -196,6 +196,64 @@ fn max_splat_px_parses_and_maps() {
     shrink_quick(&mut spec, TINY);
     let s = build_scenario(&spec, true);
     assert_eq!(s.max_splat_px, Some(3.0));
+}
+
+/// Shrink a disk-model spec's FULL counts so a FULL build stays fast.
+fn shrink_full(spec: &mut ScenarioSpec, c: DiskCounts) {
+    match &mut spec.model {
+        ModelSpec::DiskPlummer { counts, .. } => counts.full = c,
+        ModelSpec::DiskNfw { counts, .. } => counts.full = c,
+        other => panic!("not a disk model: {other:?}"),
+    }
+}
+
+/// The `disk` preset with a splat cap and a local tonemap declared; `radius`
+/// is `Some(r)` to declare one, `None` to take the default.
+fn disk_with_pixel_knobs(cap: f32, radius: Option<f32>) -> ScenarioSpec {
+    let mut toml = preset("disk").expect("preset exists").replace(
+        "splat_size = 0.12",
+        &format!("splat_size = 0.12\nmax_splat_px = {cap:?}"),
+    );
+    toml.push_str("\n[look.local_tone]\nstrength = 2.0\n");
+    if let Some(r) = radius {
+        toml.push_str(&format!("radius = {r:?}\n"));
+    }
+    let mut spec = parse_scenario_toml(&toml).expect("pixel knobs must parse");
+    shrink_quick(&mut spec, TINY);
+    shrink_full(&mut spec, TINY);
+    spec
+}
+
+// --- resolution-relative pixel knobs (braided-frame-relay P5) --------------------
+
+#[test]
+fn pixel_knobs_are_written_at_quick_and_scale_with_frame_height() {
+    // The TOML pixel values mean "pixels at QUICK 360p": QUICK takes them as
+    // written, FULL 720p doubles them — the same look at both resolutions.
+    for (radius, want_quick_r) in [(Some(10.0), 10.0), (None, DEFAULT_LOCAL_RADIUS)] {
+        let spec = disk_with_pixel_knobs(2.0, radius);
+
+        let q = build_scenario(&spec, true);
+        assert_eq!(q.height, QUICK_H);
+        assert_eq!(q.max_splat_px, Some(2.0), "QUICK cap is the literal value");
+        let ql = q.local_tone.expect("local tone declared");
+        assert_eq!(
+            ql.radius, want_quick_r,
+            "QUICK radius (declared {radius:?})"
+        );
+
+        let f = build_scenario(&spec, false);
+        assert_eq!(f.height, FRAME_H);
+        assert_eq!(f.max_splat_px, Some(4.0), "FULL 720p cap is 2x");
+        let fl = f.local_tone.expect("local tone declared");
+        assert_eq!(
+            fl.radius,
+            2.0 * want_quick_r,
+            "FULL radius is 2x, the default included (declared {radius:?})"
+        );
+        // Strength and floor are not pixel sizes: unchanged at any resolution.
+        assert_eq!((fl.strength, fl.floor), (ql.strength, ql.floor));
+    }
 }
 
 #[test]

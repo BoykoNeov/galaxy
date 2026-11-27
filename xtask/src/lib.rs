@@ -74,6 +74,17 @@ pub const DEFAULT_LOCAL_RADIUS: f32 = 32.0;
 /// settled by the white-blob A/B.
 pub const DEFAULT_LOCAL_FLOOR: f32 = 0.2;
 
+/// The factor a scenario's pixel-sized look knobs (`[look] max_splat_px`,
+/// `[look.local_tone] radius`) are multiplied by for a frame `height` pixels tall
+/// (braided-frame-relay P5): those knobs are written as *pixels at the QUICK
+/// 360p reference*, so the same TOML gives the same look at QUICK and FULL.
+/// Exactly `1.0` at [`QUICK_H`] (QUICK output is bit-identical to the literal
+/// reading) and exactly `2.0` at [`FRAME_H`].
+pub fn resolution_scale(height: u32) -> f32 {
+    let _ = height;
+    todo!("braided-frame-relay P5: height / QUICK_H")
+}
+
 /// Which M6e coloring mode a movie invocation asked for (`--color`). This is the
 /// CLI-level selector; the scenario maps it onto a concrete `renderprep::ColorMode`
 /// (frozen ramp colors need snapshot 0, which only the pipeline has).
@@ -1276,6 +1287,17 @@ mod tests {
             size: vec![1.0; n],
             brightness: vec![1.0; n],
         }
+    }
+
+    /// Pixel knobs are written at the QUICK 360p reference: the scale is the
+    /// frame height over 360, EXACTLY (no rounding) at the heights we ship, so
+    /// QUICK multiplies by 1.0 (bit-identical) and FULL 720p by 2.0.
+    #[test]
+    fn resolution_scale_is_height_over_quick_height() {
+        assert_eq!(resolution_scale(QUICK_H).to_bits(), 1.0f32.to_bits());
+        assert_eq!(resolution_scale(FRAME_H).to_bits(), 2.0f32.to_bits());
+        assert_eq!(resolution_scale(1080).to_bits(), 3.0f32.to_bits());
+        assert_eq!(resolution_scale(180), 0.5);
     }
 
     #[test]

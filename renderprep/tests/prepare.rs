@@ -13,8 +13,8 @@
 
 use galaxy_core::{DVec3, ParticleId, Progenitor, Species, State};
 use galaxy_renderprep::{
-    age_brightness_factors, knn_density, prepare, AgeColoring, ColorMode, CompressionHue, DensityColoring,
-    DispersionColoring, GasSplats, PrepConfig, SigmaReference, SizeByDensity,
+    age_brightness_factors, knn_density, prepare, AgeColoring, ColorMode, CompressionHue,
+    DensityColoring, DispersionColoring, GasSplats, PrepConfig, SigmaReference, SizeByDensity,
 };
 
 /// Two particles from progenitor 0, one from progenitor 1, with distinct masses.
@@ -1027,15 +1027,27 @@ fn age_boost_brightens_young_stars_and_fades_with_age() {
     let b = prepare(&state, &boosted(8.0, 2.0)).brightness;
     assert_eq!(b[0], base[0], "primordial star untouched");
     let rel = |got: f32, want: f32| ((got - want) / want).abs();
-    assert!(rel(b[1], base[1] * 9.0) < 1e-6, "fresh star ×9: {} vs {}", b[1], base[1]);
+    assert!(
+        rel(b[1], base[1] * 9.0) < 1e-6,
+        "fresh star ×9: {} vs {}",
+        b[1],
+        base[1]
+    );
     let faded = base[2] * (1.0 + 8.0 * (-1.0f32).exp());
-    assert!(rel(b[2], faded) < 1e-6, "age = tau ⇒ ×(1+8/e): {} vs {faded}", b[2]);
+    assert!(
+        rel(b[2], faded) < 1e-6,
+        "age = tau ⇒ ×(1+8/e): {} vs {faded}",
+        b[2]
+    );
 }
 
 #[test]
 fn age_brightness_factors_are_exact_identity_for_primordial_and_zero_boost() {
     let ft = [State::PRIMORDIAL, 1.0, 0.5];
-    assert_eq!(age_brightness_factors(&ft, 1.0, 0.0, 2.0), vec![1.0, 1.0, 1.0]);
+    assert_eq!(
+        age_brightness_factors(&ft, 1.0, 0.0, 2.0),
+        vec![1.0, 1.0, 1.0]
+    );
     let f = age_brightness_factors(&ft, 1.0, 4.0, 2.0);
     assert_eq!(f[0], 1.0, "primordial ⇒ exactly 1");
     assert_eq!(f[1], 5.0, "age 0 ⇒ 1 + boost");

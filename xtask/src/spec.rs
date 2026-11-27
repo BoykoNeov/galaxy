@@ -1477,6 +1477,12 @@ fn validate(s: &ScenarioSpec) -> Result<(), String> {
                 a.tau
             ));
         }
+        if !(a.boost.is_finite() && a.boost >= 0.0) {
+            return Err(format!(
+                "look.age boost must be finite and >= 0 (0 = off), got {}",
+                a.boost
+            ));
+        }
     }
 
     // Star formation ([physics.star_formation], natal-ember-forge F7): a gated physics
@@ -3923,13 +3929,17 @@ young = [0.6, 0.75, 1.0]
 strength = 0.8
 tau = 2.0
 ";
-        let ok = format!("{disk}{age}boost = 8.0
-");
+        let ok = format!(
+            "{disk}{age}boost = 8.0
+"
+        );
         let s = build_scenario(&parse_scenario_toml(&ok).unwrap(), true);
         assert_eq!(s.prep.age.expect("[look.age]").boost, 8.0);
         for bad in ["-1.0", "nan", "inf"] {
-            let text = format!("{disk}{age}boost = {bad}
-");
+            let text = format!(
+                "{disk}{age}boost = {bad}
+"
+            );
             let err = parse_scenario_toml(&text).expect_err(bad);
             assert!(err.contains("boost"), "boost = {bad}: wrong reason `{err}`");
         }

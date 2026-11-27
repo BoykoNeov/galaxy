@@ -19,7 +19,7 @@
 
 use galaxy_core::{Species, State};
 
-use crate::coloring::{age_colors, compression_colors, dispersion_colors};
+use crate::coloring::{age_brightness_factors, age_colors, compression_colors, dispersion_colors};
 use crate::density::{density_boost, density_sizes, knn_neighbourhood, velocity_dispersion};
 use crate::frame::FrameData;
 
@@ -320,6 +320,15 @@ pub fn prepare(state: &State, config: &PrepConfig) -> FrameData {
             ac.strength,
             ac.tau,
         );
+        // Young-population luminosity boost (S3): same fade, applied to brightness.
+        // Every factor is exactly 1.0 at boost 0 or for a primordial star, so the
+        // multiply is the bit-exact identity there; skip it outright when off.
+        if ac.boost != 0.0 {
+            let f = age_brightness_factors(&state.formation_time, state.time, ac.boost, ac.tau);
+            for (b, k) in brightness.iter_mut().zip(f) {
+                *b *= k;
+            }
+        }
     }
 
     // Optional density-aware pass: brighten dense neighbourhoods (never dim). Off by

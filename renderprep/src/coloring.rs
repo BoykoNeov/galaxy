@@ -216,8 +216,15 @@ pub fn age_colors(
 /// the bit-exact identity in both cases. `tau > 0` and `boost ≥ 0` are caller
 /// contracts (validated by the scenario layer).
 pub fn age_brightness_factors(formation_time: &[f64], now: f64, boost: f32, tau: f64) -> Vec<f32> {
-    let _ = (formation_time, now, boost, tau);
-    todo!("S3 young-population luminosity boost")
+    formation_time
+        .iter()
+        .map(|&tf| {
+            // Same sentinel arithmetic as `age_colors`: age = +∞ for a primordial
+            // star ⇒ exp = +0.0 ⇒ 1 + boost·0 = exactly 1.0 (no is_infinite branch).
+            let fade = (-(now - tf) / tau).exp();
+            (1.0 + boost as f64 * fade) as f32
+        })
+        .collect()
 }
 
 /// Star-formation-proxy hue shift (compression-triggered): lerp each base color

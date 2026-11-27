@@ -43,8 +43,8 @@ use galaxy_core::{DVec3, ParticleId, Progenitor, Species, State};
 
 use std::f64::consts::{PI, TAU};
 
+use crate::eddington::{EddingtonDf, SphericalModel};
 use crate::gas_disk::GasParams;
-use crate::eddington::EddingtonDf;
 use crate::{Hernquist, Plummer, SphericalHalo};
 
 /// Toomre's stellar stability factor: Q = σ_R κ / (3.36 G Σ). The 3.36 is the
@@ -133,20 +133,51 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
     /// ([`relative_potential`](Self::relative_potential)), so it starts in
     /// equilibrium with the halo and disk, not just itself. Panics if the bulge's
     /// `G` differs from the disk's.
-    pub fn with_bulge(self, _bulge: Hernquist) -> Self {
-        todo!()
+    pub fn with_bulge(mut self, bulge: Hernquist) -> Self {
+        assert!(
+            bulge.g == self.g,
+            "the bulge must share the disk's gravitational constant G ({} vs {})",
+            bulge.g,
+            self.g
+        );
+        assert!(
+            self.gas.is_none(),
+            "a disk with a bulge cannot carry gas in v1 (S0c): the gas layout and              progenitor tags are written for bulge-free disks"
+        );
+        self.bulge = Some(bulge);
+        self
     }
 
     /// The bulge, if one was set.
     pub fn bulge(&self) -> Option<Hernquist> {
-        todo!()
+        self.bulge
     }
 
-    /// Bulge stars drawn by [`sample`](Self::sample) for `n_disk` disk stars:
-    /// `round(M_b / (M_d / n_disk))`, so bulge and disk stars weigh the same (equal
-    /// masses avoid mass-segregation heating). Zero without a bulge.
-    pub fn bulge_particle_count(&self, _n_disk: usize) -> usize {
-        todo!()
+    /// Bulge stars drawn by [`sample`](Self::sample) for `n_disk` disk stars.
+    ///
+    /// Bulge stars weigh what disk stars weigh (equal masses avoid mass-segregation
+    /// heating): `n_full = round(M_b / (M_d / n_disk))` stars would carry the whole
+    /// bulge, each of mass `M_b / n_full`. Only the fraction inside the truncation
+    /// radius r_t = [`BULGE_TRUNCATION_SCALES`]·a is drawn: `round(n_full · F(r_t))`
+    /// with F = (r_t / (r_t + a))². Why truncate: an untruncated Hernquist tail puts a
+    /// few of 10k stars at r ~ 10³, and the recentre would then drag the whole bulge
+    /// off by ~a. Inside r_t the profile is exact, and the undrawn outer shell exerts
+    /// no force there. Zero without a bulge.
+    pub fn bulge_particle_count(&self, n_disk: usize) -> usize {
+        match self.bulge_full_count(n_disk) {
+            Some((b, n_full)) => (n_full * bulge_truncated_fraction(&b)).round() as usize,
+            None => 0,
+        }
+    }
+
+    /// `(bulge, n_full)` — see [`bulge_particle_count`](Self::bulge_particle_count).
+    fn bulge_full_count(&self, n_disk: usize) -> Option<(Hernquist, f64)> {
+        let b = self.bulge?;
+        if n_disk == 0 {
+            return None;
+        }
+        let n_full = (b.total_mass / (self.disk_mass / n_disk as f64)).round();
+        (n_full > 0.0).then_some((b, n_full))
     }
 
     /// The galaxy's relative potential Ψ(r) = −Φ(r) ≥ 0 in the SAME spherical
@@ -154,15 +185,50 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
     /// enclosed mass treated as spherical. So −dΨ/dr = v_c(r)²/r by construction,
     /// and Ψ → G M_total / r far out. This is the potential the bulge's
     /// distribution function is built in.
-    pub fn relative_potential(&self, _r: f64) -> f64 {
-        todo!()
+    pub fn relative_potential(&self, r: f64) -> f64 {
+        let r = r.max(0.0);
+        let mut psi = -self.halo.potential(r);
+        if let Some(b) = self.bulge {
+            psi += -b.potential(r);
+        }
+        // The disk's enclosed mass as a sphere: Ψ_d(r) = ∫_r^∞ G M_d(<r')/r'² dr'.
+        // Beyond r_max that is G M_d / r. Inside, with x = r/R_d and the truncation
+        // normalisation T, M_d(<r) = M_d (1 − (1+x)e^{−x}) / T, and
+        // d/dx[(e^{−x} − 1)/x] = (1 − (1+x)e^{−x})/x², so the integral closes:
+        // Ψ_d = G M_d / r_max + G M_d/(T R_d) · [(e^{−X} − 1)/X − (e^{−x} − 1)/x].
+        let gm = self.g * self.disk_mass;
+        if r >= self.r_max {
+            psi += gm / r;
+        } else {
+            let rd = self.scale_length;
+            let big_x = self.r_max / rd;
+            let x = r / rd;
+            // (e^{−x} − 1)/x, with its x → 0 limit of −1.
+            let h = |x: f64| if x > 0.0 { (-x).exp_m1() / x } else { -1.0 };
+            psi += gm / self.r_max + gm / (self.truncation_fraction() * rd) * (h(big_x) - h(x));
+        }
+        psi
     }
 
     /// The bulge's isotropic distribution function f(ℰ) in the total potential
     /// ([`relative_potential`](Self::relative_potential)), by Eddington inversion;
     /// `None` without a bulge. Exposed so its non-negativity is testable.
     pub fn bulge_distribution_function(&self) -> Option<EddingtonDf> {
-        todo!()
+        let b = self.bulge?;
+        // The bulge density as a tracer of the TOTAL potential: Eddington's formula
+        // needs only ρ_b(Ψ), and Ψ here is the galaxy's, not the bulge's own. The
+        // radius bracket resolves the cusp (1e-3 a) and reaches Ψ ≈ 0 (1e5 a).
+        let model = BulgeInGalaxy {
+            disk: self,
+            bulge: b,
+        };
+        let a = b.scale_radius;
+        Some(EddingtonDf::build(
+            &model,
+            self.relative_potential(0.0),
+            1e-3 * a,
+            1e5 * a,
+        ))
     }
 
     /// Return a WARM copy of this disk targeting Toomre stability parameter `q`
@@ -201,7 +267,11 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
             return 0.0;
         }
         let omega = self.orbital_frequency(r);
-        let m_prime = 4.0 * PI * r * r * self.halo.density(r) + TAU * r * self.surface_density(r);
+        let mut m_prime =
+            4.0 * PI * r * r * self.halo.density(r) + TAU * r * self.surface_density(r);
+        if let Some(b) = self.bulge {
+            m_prime += 4.0 * PI * r * r * b.density(r);
+        }
         (omega * omega + self.g * m_prime / (r * r)).sqrt()
     }
 
@@ -337,13 +407,16 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
         if r <= 0.0 {
             return 0.0;
         }
-        let m_enc = self.halo.enclosed_mass(r) + self.disk_enclosed_mass(r);
+        let mut m_enc = self.halo.enclosed_mass(r) + self.disk_enclosed_mass(r);
+        if let Some(b) = self.bulge {
+            m_enc += b.enclosed_mass(r);
+        }
         (self.g * m_enc / r).sqrt()
     }
 
     /// Total galaxy mass, disk + halo.
     pub fn total_mass(&self) -> f64 {
-        self.disk_mass + self.halo.total_mass()
+        self.disk_mass + self.halo.total_mass() + self.bulge.map_or(0.0, |b| b.total_mass)
     }
 
     /// Sample the galaxy: `n_halo` Plummer halo particles (`Progenitor(0)`) drawn
@@ -449,6 +522,21 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
             *v -= mean_vel;
         }
 
+        // Bulge (S0c): appended AFTER the halo + disk recentre, which therefore runs
+        // over exactly the particles it did before — so halo + disk positions stay
+        // bit-identical to the bulge-free disk. The bulge is recentred on its own,
+        // which keeps the whole galaxy at zero COM / momentum.
+        let n_bulge = self.bulge_particle_count(n_disk);
+        if let (true, Some((b, n_full))) = (n_bulge > 0, self.bulge_full_count(n_disk)) {
+            let (bpos, bvel) = self.sample_bulge(n_bulge, bulge_stream_seed(seed));
+            let m_each = b.total_mass / n_full;
+            pos.extend(bpos);
+            vel.extend(bvel);
+            mass.extend(std::iter::repeat_n(m_each, n_bulge));
+            progenitor.extend(std::iter::repeat_n(Progenitor(2), n_bulge));
+        }
+        let n = n + n_bulge;
+
         let id = (0..n as u64).map(ParticleId).collect();
         State {
             pos,
@@ -462,6 +550,60 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
             time: 0.0,
             a: 1.0,
         }
+    }
+
+    /// Draw `n` bulge stars: positions from the Hernquist mass profile (closed-form
+    /// inverse of M(<r)/M = r²/(r+a)²), speeds by rejection from
+    /// v² f(Ψ(r) − v²/2) with the DF of [`bulge_distribution_function`]
+    /// (the total potential), isotropic directions. Recentred to zero COM and zero
+    /// momentum on its own (equal masses ⇒ plain means).
+    ///
+    /// [`bulge_distribution_function`]: Self::bulge_distribution_function
+    fn sample_bulge(&self, n: usize, seed: u64) -> (Vec<DVec3>, Vec<DVec3>) {
+        let (Some(b), Some(df)) = (self.bulge, self.bulge_distribution_function()) else {
+            return (Vec::new(), Vec::new());
+        };
+        let a = b.scale_radius;
+        let f_t = bulge_truncated_fraction(&b);
+        let mut rng = SplitMix64::new(seed);
+        let mut pos = Vec::with_capacity(n);
+        let mut vel = Vec::with_capacity(n);
+        for _ in 0..n {
+            // M(<r)/M = X ⇒ r/(r+a) = √X ⇒ r = a √X / (1 − √X). X ∈ [0, F(r_t))
+            // draws exactly the profile inside the truncation radius.
+            let sx = (rng.next_f64() * f_t).sqrt();
+            let r = a * sx / (1.0 - sx);
+            pos.push(random_direction(&mut rng) * r);
+
+            let psi = self.relative_potential(r);
+            let v_esc = (2.0 * psi).sqrt();
+            let speed_pdf = |v: f64| v * v * df.f(psi - 0.5 * v * v).max(0.0);
+            // Per-radius rejection ceiling: the speed PDF's shape changes with r (as
+            // for NFW), so scan it, then pad.
+            const GRID: usize = 256;
+            let mut ceil = 0.0_f64;
+            for k in 1..GRID {
+                ceil = ceil.max(speed_pdf(v_esc * k as f64 / GRID as f64));
+            }
+            ceil *= 1.5;
+            let v = loop {
+                let v = v_esc * rng.next_f64();
+                if ceil * rng.next_f64() < speed_pdf(v) {
+                    break v;
+                }
+            };
+            vel.push(random_direction(&mut rng) * v);
+        }
+        let inv_n = 1.0 / n as f64;
+        let mean_pos = pos.iter().fold(DVec3::ZERO, |s, &p| s + p) * inv_n;
+        let mean_vel = vel.iter().fold(DVec3::ZERO, |s, &v| s + v) * inv_n;
+        for p in &mut pos {
+            *p -= mean_pos;
+        }
+        for v in &mut vel {
+            *v -= mean_vel;
+        }
+        (pos, vel)
     }
 
     /// Invert the disk's radial cumulative distribution: return the R ∈ [0, r_max]
@@ -541,6 +683,50 @@ pub(crate) fn mix_seed(seed: u64) -> u64 {
 /// The salt keeps gas independent of the mix-chain in both the single disk and the
 /// collision. The constant is ASCII `"gas_seed"`.
 pub(crate) const GAS_SALT: u64 = 0x6761_735F_7365_6564;
+
+/// Bulge stars are drawn only inside r_t = this many Hernquist scale radii (S0c);
+/// see [`ExponentialDisk::bulge_particle_count`]. 50a keeps 96.1% of the mass and
+/// sits well outside a disk of a few scale lengths for any sensible bulge.
+pub const BULGE_TRUNCATION_SCALES: f64 = 50.0;
+
+/// F(r_t) = (r_t / (r_t + a))², the Hernquist mass fraction inside r_t.
+fn bulge_truncated_fraction(b: &Hernquist) -> f64 {
+    let r_t = BULGE_TRUNCATION_SCALES * b.scale_radius;
+    (r_t / (r_t + b.scale_radius)).powi(2)
+}
+
+/// The bulge's PRNG stream (S0c), salted like the gas stream so it is independent
+/// of the stellar mix-chain AND of the gas. ASCII `"bulgseed"`.
+const BULGE_SALT: u64 = 0x6275_6C67_7365_6564;
+
+/// Derive a galaxy's bulge PRNG seed from its base `seed`: `mix(seed ^ BULGE_SALT)`.
+fn bulge_stream_seed(seed: u64) -> u64 {
+    mix_seed(seed ^ BULGE_SALT)
+}
+
+/// The bulge density as a tracer of the galaxy's total spherical potential — the
+/// model the bulge's Eddington inversion runs on.
+struct BulgeInGalaxy<'a, H> {
+    disk: &'a ExponentialDisk<H>,
+    bulge: Hernquist,
+}
+
+impl<H: SphericalHalo> SphericalModel for BulgeInGalaxy<'_, H> {
+    fn density(&self, r: f64) -> f64 {
+        self.bulge.density(r)
+    }
+    fn relative_potential(&self, r: f64) -> f64 {
+        self.disk.relative_potential(r)
+    }
+}
+
+/// A unit vector drawn isotropically on the sphere (uniform in cosθ and φ).
+fn random_direction(rng: &mut SplitMix64) -> DVec3 {
+    let cos_theta = 2.0 * rng.next_f64() - 1.0;
+    let sin_theta = (1.0 - cos_theta * cos_theta).max(0.0).sqrt();
+    let phi = TAU * rng.next_f64();
+    DVec3::new(sin_theta * phi.cos(), sin_theta * phi.sin(), cos_theta)
+}
 
 /// Derive a galaxy's gas PRNG seed from its base `seed`: `mix(seed ^ GAS_SALT)`. The
 /// single source of truth for the gas stream, used by [`ExponentialDisk::sample_gas`]

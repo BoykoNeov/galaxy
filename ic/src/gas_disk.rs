@@ -94,6 +94,10 @@ impl<H: SphericalHalo> ExponentialDisk<H> {
     /// would fragment; the message names "Q_gas"). Callable on a gas-free disk: the
     /// stability scan uses the *proposed* parameters, not `self.gas`.
     pub fn check_gas(&self, gas_fraction: f64, sound_speed: f64) -> Result<(), String> {
+        if self.bulge.is_some() {
+            return Err("a disk with a bulge cannot carry gas in v1 (S0c): the gas                         layout and progenitor tags are written for bulge-free disks"
+                .to_string());
+        }
         if !(gas_fraction > 0.0 && gas_fraction < 1.0) {
             return Err(format!(
                 "gas fraction f_gas must be in (0,1), got {gas_fraction}"

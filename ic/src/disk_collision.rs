@@ -74,6 +74,10 @@ impl<H: SphericalHalo> DiskCollision<H> {
             galaxy1.g, galaxy2.g,
             "both galaxies must share the same gravitational constant G"
         );
+        assert!(
+            galaxy1.bulge.is_none() && galaxy2.bulge.is_none(),
+            "DiskCollision does not support a bulge in v1 (S0c): its Progenitor(2)              would collide with galaxy 2's halo tag"
+        );
         encounter::validate_orbit(eccentricity, pericenter, separation);
         Self {
             galaxy1,

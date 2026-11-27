@@ -400,6 +400,20 @@ Athanassoula & Misiriotis (2002) prior from the plan coming true: a concentrated
 halo first holds the bar back and lets the disk's own spiral modes grow, then
 feeds the bar angular momentum until it dominates.
 
+**Confound, noted (does not change the verdict).** The Hernquist inner disk
+started colder and slightly over-rotating: constant-Q σ_R → 0 at a cusp centre
+(H3's pinned caveat; t = 0 σ_R at R = 0.073 / 0.218 is 0.108 / 0.155 vs
+Plummer's 0.172 / 0.212 — the same target Q, but less random motion in absolute terms)
+plus the 0.79 softened-force shortfall inside r = 0.146 against an analytic-v_c
+IC. Both could have helped seed the bar; a hot bulge would remove both.
+
+**The spiral phase survives the real renderer.** The shipped `spiral` look,
+`--reuse-snapshots` on steps 500/600 (`render_spiral_phase\`) shows a readable
+two-armed spiral — the first frame of this series where the arms are visible —
+and on steps 2300/2400 (`render_bar_phase\`) a bright straight bar in a round disk.
+The disk sits small in frame (the frame percentile reaches into the Hernquist
+halo's longer r⁻⁴ tail), a framing knob, not physics.
+
 **Reading, as fixed in advance:** bar not halved ⇒ the halo cusp is not the
 lever; a hot **stellar bulge** is the next physics lever. The spiral phase found
 here is a second, cheaper route to the picture (a movie window over the spiral

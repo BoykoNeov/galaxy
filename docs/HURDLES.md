@@ -127,6 +127,14 @@ at fixed halo (e.g. 40k → 80k → 160k disk against the same 80k live halo); i
 is disk resolution, and if it is flat, the heating is the bar and arms doing real
 physics, which is then a modelling choice (bar strength) rather than a bug.
 
+**Fourth arm, 2026-11-27 — a cuspy live halo makes it worse, not better**
+(`plans/unfurling-argent-arms.md` S0b). Same disk and seed, a Hernquist halo with
+the same mass inside 2R_d, so only the centre is denser. Cusp resolved (halo pull
+≥ 0.97 of analytic from r = 0.22 out), energy bounded (|ΔE/E| ≤ 8.3e-4). The bar at
+R = 0.218 went 9.5 → **31.8× the floor**, grew to ~2R_d, and mean σ_R at t = 48 went
+0.233 → **0.342**. That supports reading (b): when the structure grows stronger,
+the disk heats more. It goes through a clean two-armed spiral at t ≈ 10–14 first.
+
 **Caveats pinned.**
 
 - `arm-strength` bins about the ORIGIN and never recentres. That is safe here:
@@ -288,6 +296,12 @@ physics, which is then a modelling choice (bar strength) rather than a bug.
   dissipative gas and star formation — S3 in `unfurling-argent-arms.md` — or a
   disk-N ladder (N1b in `anchored-argent-keel.md`). Do not tune knobs past
   what the residual map shows is there.
+- **2026-11-27 — first visible arms, from a denser centre.** With a cuspy
+  Hernquist halo (`unfurling-argent-arms.md` S0b) the 120k disk grows a strong
+  two-armed spiral at ~1.5 rotations (A₂ ≈ 0.5, against S0's 0.1–0.2), and the
+  shipped `spiral` look shows it plainly from reused snapshots. It is a phase,
+  not a steady state: by 3 rotations it is a ring + bar and by 6 a long bar. So
+  amplitude, not the look, was what kept the arms invisible.
 
 ## H11 — Cosmology / PM / TreePM (the 10⁸ door) — PARKED
 

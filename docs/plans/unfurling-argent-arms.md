@@ -764,6 +764,226 @@ Readings fixed in advance:
 
 ---
 
+## S3b + S3c — the picture pass and the bulge + gas run, side by side (planned 2026-11-28, NOT yet run)
+
+**Ask (2026-11-28).** The user picked both next steps offered after `sf48`: (1) a
+picture pass on the `sf48` data, to make the gas arms and young stars visible in the
+movie, with no new simulation; and (2) a bulge + gas test, first a short probe and
+then the full run. Both are to run at the same time, in a later session. This
+section is the plan for that session.
+
+**Why the young stars are in the centre (answer given to the user 2026-11-28; a
+reading, not a measurement).** Star formation uses one fixed density threshold
+(ρ_thresh 1.0). The central gas sits at 3–8, so it crosses the threshold easily
+and all the time. The arm peaks sit near 2, so they only just cross it. Raising the
+threshold would leave only the centre forming stars. Blue arms probably need a
+threshold *relative to the local mean density at that radius*, or the central
+start-up pile-up removed (`../HURDLES.md` H13). That is the **threshold-tune
+step. It is NOT part of S3b or S3c.**
+
+### Step 0 — shared setup, once, before either track
+
+1. **Rebuild the release binary, once.** It is
+   `M:\claud_projects\galaxy\target\release\galaxy-xtask.exe`, built 2026-11-27
+   18:08. Bulge + gas support landed later that day at 20:06 (`b4b6b38`), so the
+   old binary refuses the probe. Run `cargo build --release -p galaxy-xtask`
+   inside the below-normal wrapper.
+2. **Run both tracks from one copy:** `W:\temp\claude\spiral-gas\bin\galaxy-xtask.exe`.
+   Windows locks a running `.exe`, so a sim running for hours out of
+   `target\release` would block every rebuild. With the copy, both tracks run the
+   same build and the repo stays free to rebuild.
+3. **One folder per track,** so cleanup can tell them apart:
+   `W:\temp\claude\spiral-gas\look\` for S3b and `W:\temp\claude\spiral-gas\bulgegas\`
+   for S3c. Three folders are **cited by this plan and are kept**:
+   `W:\temp\claude\spiral-gas\sf48\`, `W:\temp\claude\denser-centre\bulge_120k\` and
+   `W:\temp\claude\denser-centre\control_eps010\`.
+4. **Disk space.** W: had 295 GB free on 2026-11-28; check again with
+   `Get-PSDrive W`. One full run is about 0.6 GB of snapshots plus frames and EXRs.
+5. **Priority.** Every sim, render and build runs as
+   `cmd //v:on //c "start /belownormal /b /wait <cmd> & exit !errorlevel!"`.
+6. **Order, chosen so the cost numbers stay clean:**
+   - Launch the S3c probe first.
+   - While it runs, S3b does only light work: link the snapshot folders, write
+     the variant TOMLs, write the comparison-sheet script.
+   - S3b's renders start when the probe ends.
+   - Then launch the S3c full run in the background, and S3b renders beside it.
+   - The full run's wall time is not a gate, but it is contaminated by the renders
+     (the S2 measurement trap). Never quote it as a cost figure.
+7. **If the two tracks run as two sessions instead of one:**
+   - Each session writes only its own subsection below.
+   - Each runs `git pull --rebase` before every push.
+   - The `README.md` status row is edited only at a session's close-out.
+
+### S3b — picture pass on the `sf48` data (no new simulation)
+
+**What this pass can and cannot show (fixed now):**
+- **Can show:** the gas arms, and the old-star arms the gate measured (10 of 25
+  checks), lifted out of the even haze of 40k old stars. In the montage
+  (`W:\temp\claude\spiral-gas\faceon_sf48_final.png`) the gas row has clear,
+  many-armed trailing spirals at t = 16, 24, 32 and 40.
+- **Cannot show:** blue young stars along the arms. The formed stars sit in a
+  central clump (on-arm 60.5%). A young-star brightness boost on this data gives
+  mostly a **blue core**, the opposite of a real galaxy. That is an expected
+  outcome of this data, not a failure of the look.
+- **Not allowed as a shortcut:** `--color dispersion`, or recolouring old stars by
+  density. Both contradict the scope call, which is blue via star formation.
+
+**Likely first cause of the invisible gas (checked in code 2026-11-28).**
+`[look] exposure` is a grade setting (`GradeConfig::exposure`, set in
+`xtask/src/main.rs` near line 3605). It scales the whole HDR frame, which includes
+the composited gas raymarch. So the gas emissivity of 20, picked for presets
+graded at exposure 1, acts as about 0.6 at the spiral's exposure of 0.03.
+- To match its old brightness the gas would need an emissivity near 20 / 0.03 ≈
+  600. Sweep 200, 600 and 2000.
+- Gas density here differs from the encounter presets, so 600 is a starting point,
+  not an answer.
+- A risk: about 5–6k gas particles on the 128³ voxel grid may smear the thin
+  filaments. If the arms render as a blur at every emissivity, that is the grid,
+  not the knob.
+
+**Settings to try, one at a time, each against the baseline:**
+1. **Gas emissivity** (above). Gas **opacity** (now 100) comes second. Opacity
+   darkens the light behind the gas, which can add realistic dust lanes or swallow
+   the arms.
+2. **Dim the old disk relative to the gas, but NOT by darkening its palette alone.**
+   The star-formation compression proxy blends toward a fixed absolute colour, so
+   a dimmed palette makes the compressed regions the brightest thing in the frame
+   (`spiral.toml` header). The safe route:
+   - First remove tag 1 from `sf_progenitors`. That makes it `[2]`, and the proxy
+     no longer touches old stars. The age tint is already inert on old stars,
+     which carry no formation time.
+   - Then dim `palette[1]`.
+   - The other levers are a smaller `max_splat_px` and `exposure`.
+3. **`[look.age] boost`** (default 0), small values such as 2–5, and only after
+   steps 1–2. Read the result for the blue-core effect described above.
+4. **Exposure and local tone:** `galaxy-xtask regrade <exr_dir> <png_dir> --exposure E`
+   on a variant's EXRs. This needs no re-render. On 720p frames pass
+   `--local-radius 64` to match the movie.
+5. **Camera, last:** the rig tilts 10–30°, and arms are a face-on structure. A
+   smaller tilt is allowed only if 1–4 are not enough.
+
+**How each variant is run.**
+- Start from a copy of `W:\temp\claude\spiral-gas\sf48.toml` and change only the
+  `[look*]` keys. Keep the full counts: `--reuse-snapshots` refuses a
+  particle-count mismatch.
+- Render with `<bin> <variant.toml> W:\temp\claude\spiral-gas\look\<variant>
+  --reuse-snapshots`. That folder's `snapshots\` are hard links to
+  `sf48\snapshots\`, or a 589 MB copy if links fail.
+- **Never render into `sf48\`.** Its `frames\`, `exr\` and `movie.mp4` are the
+  baseline. Re-renders from the same snapshots are pixel-identical, so the
+  baseline is a valid control.
+- Cost, from `sf48.log`: prep 3.5 s, gas voxelize 4.2 s, render and grade 20.5 s,
+  then mp4. About a minute per variant, so sweeping freely is cheap.
+
+**The check (fixed before any render).**
+- **Frames:** 160, 240, 320 and 400 (8 frames per snapshot interval, so frame =
+  10·t, giving t = 16, 24, 32, 40). The montage shows gas arms at all four, and
+  the gate found old-star arms over t = 14.4–41.6.
+- **One comparison sheet per candidate:** for each time, the baseline
+  `sf48\frames` frame, the candidate frame, and the matching montage panel side
+  by side.
+- **Pass:**
+  - the gas arms are visible in all four frames, AND
+  - the core is not clipped to white (report the render's peak-pixel line and the
+    share of pixels at 255).
+- **The user judges** from the sheet. My job is to make the sheet and say what
+  changed, not to declare the winner alone.
+- **Output:** the winning look as a temp TOML. It does not become a preset on
+  `sf48` data; it moves to the bulge + gas data in S3d.
+
+### S3c — bulge + gas: short probe, then the full run
+
+**Why this run is the real test.**
+- The gas-free no-bulge disk makes arms at only 4 of 25 checks. The gas-free bulge
+  disk makes them at 16 of 25 (S3 above).
+- So whether gas sharpens arms has to be tested on the bulge galaxy.
+- The H13 stop rule does not block it: that rule said to fix H13 first only if no
+  arms ever formed, and `sf48` formed arms.
+
+**The user's call overrides a reading fixed in advance, named here.**
+- S3's reading for a line-1 fail was "tune the threshold before anything else".
+  The user chose bulge + gas first.
+- So the star-formation settings are **unchanged from `sf48`**: ρ_thresh 1.0,
+  efficiency 0.05, τ 2. The gas recipe is held fixed and only the galaxy changes.
+- **Line 1 (young stars on the arms) is expected to FAIL again,** for the reason at
+  the top of this section. A second fail there is not new information.
+- With a bulge the centre is deeper, so the central clump may be worse.
+- This run tests **line 3**: do the old-star arms survive or sharpen with gas. It
+  also tests **line 2**: does star formation keep going.
+
+**Model.** `W:\temp\claude\spiral-gas\bulgegas_probe.toml`:
+- the S0c bulge (mass 0.1, scale 0.1), halo 0.7662, ε 0.01;
+- `sf48`'s gas and star-formation block;
+- tags: halo 0, disk 1, bulge 2, gas and gas-born stars 3.
+
+The matched control is `W:\temp\claude\denser-centre\bulge_120k\`: gas-free, with
+the same bulge, halo, ε and seed. It is **not** `sf48`, which used ε 0.02 and halo
+1.0 with no bulge. The same caveat as S3 applies: the gas run's star disk is 15%
+lighter (disk mass × 0.85), and this is one realization.
+
+**Step 1 — probe to t = 4** (200 steps, a snapshot every 20, so 11 snapshots).
+Output goes to `W:\temp\claude\spiral-gas\bulgegas\probe\`. Lines fixed now:
+- **Cost.** Reference figures:
+  - `sf48` took 32145 real steps for 2400 nominal (13.4×), and 21282 s (5.9 h) to
+    reach t = 48.
+  - The no-bulge `sf4` probe took 1063 s, in intervals of 61, 166, 345, 222 and
+    269 s.
+
+  Project the full run from the mean of the probe's last 3 intervals ×
+  60 intervals. Do not use the early start-up intervals, which run long. The
+  intervals must stop climbing by the end of the probe, as `sf4`'s did.
+  - **GO** if the projection is **≤ 18 h** (about 3× `sf48`).
+  - **Above 18 h:** do not launch. Report and ask the user.
+  - No render may run during the probe (step 0.6), so this number is clean.
+- **Central burst.** Report the share of gas converted by t = 4, and the share of
+  formed stars inside R < 0.1 and inside R < 0.3.
+  - **Stop and report** if ≥ 20% of the gas is converted by t = 4 (`sf4`
+    converted 7.2%). That would mean the bulge drains the gas into a central burst.
+  - Stars forming in the centre first is not a stop on its own. `sf4` did that too.
+- **Step.** Report the smallest step taken. Stars stay at ≤ 0.02 by construction
+  (`dt_max`).
+
+**Step 2 — full run to t = 48.**
+- Use a copy of the probe TOML with 2400 steps and a snapshot every 40: 61
+  snapshots, the house cadence. Output goes to
+  `W:\temp\claude\spiral-gas\bulgegas\full\`.
+- It runs in the background from the binary copy, and will likely outlive the
+  session (5.9 h or more).
+- Its own movie uses the probe's look. That movie is not the deliverable; S3d is.
+
+**Scoring.**
+- Use `W:\temp\claude\spiral-gas\sf_gate.py` with `GAS_PROG=3`. Its "old disk" is
+  tag 1 only (line 101, checked 2026-11-28), so the bulge is excluded.
+- Lines: S3's four, unchanged.
+- **Re-run the gate on `bulge_120k` in the same session** with the same script and
+  spacing, rather than quoting 16/25. S0c's own text says 11/25 for the same run on
+  a different spacing. Compare only numbers measured side by side.
+- Readings fixed now:
+  - **Line 3 at or above the control's count:** gas does not hurt the bulge
+    galaxy's arms. If it is clearly above, that is a hint that gas sharpens them
+    (one realization, lighter disk).
+  - **Line 3 clearly below the control:** gas damps the arms. Report this before
+    any preset.
+  - **Line 1 fails:** expected (above). The threshold-tune step is next.
+
+### S3d — where the two tracks meet: the final render (after both)
+
+Moving S3b's look onto S3c's data is not a copy-paste.
+- **The palette grows from 3 entries to 4:** halo, disk, bulge, gas-born.
+  `palette[prog % len]` **wraps silently**, so a 3-entry palette would give
+  gas-born stars (tag 3) the HALO colour, which is black.
+  - Re-index `sf_progenitors` (gas-born moves from 2 to 3).
+  - Give `look.ramps` 4 entries.
+  - Carry any change S3b made to tag 1 (the old disk) as is.
+  - The bulge needs its own entry; it is old stars.
+- **Exposure must be re-checked on bulge data.** The bulge saturated the old 0.03
+  exposure in S0c, and 0.01 read best there. Use `regrade` on the EXRs.
+- Then re-render the bulge + gas snapshots with `--reuse-snapshots` and apply the
+  same four-frame check. The user judges.
+- A shipped preset from this is a separate user call.
+
+---
+
 ## Milestones after the gate
 
 Everything below is **contingent on S0**, and S0's result may reorder it.

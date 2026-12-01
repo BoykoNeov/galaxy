@@ -873,6 +873,13 @@ graded at exposure 1, acts as about 0.6 at the spiral's exposure of 0.03.
      colour identical to d50; only the very core brightens a hair (at-255 0.0066%
      → 0.0072%). As predicted: this run's young stars sit in the centre, not on
      the arms, so a young-star boost has nothing to light up on the arms.
+   - Why boost 3 is invisible (measured d50 vs d50b3): only 1–2% of pixels change,
+     by at most 12 levels. With tau = 2 and ~40–50 births per time unit, < ~100
+     stars are "young" at any moment, against ~40k disk + 8k gas splats. A much
+     larger boost (~30) and longer tau would show specks, mostly central here —
+     deferred to the bulge run's data.
+   - **User pick (2026-12-01): d25** (emissivity 2000, `sf_progenitors = [2]`,
+     `palette[1] = [0.25, 0.18, 0.1125]`, no boost) — the look carried into S3d.
    - So the blue now comes from the gas glow, not from stars. Blue *stars* on the
      arms need stars born there, which is the S3c run's question, not a look knob.
 2. **Dim the old disk relative to the gas, but NOT by darkening its palette alone.**

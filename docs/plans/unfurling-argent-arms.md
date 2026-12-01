@@ -943,6 +943,30 @@ Output goes to `W:\temp\claude\spiral-gas\bulgegas\probe\`. Lines fixed now:
 - **Step.** Report the smallest step taken. Stars stay at ≤ 0.02 by construction
   (`dt_max`).
 
+**Step 1 result (run 2026-12-01): GO on both lines; the full run was launched.**
+- **Correction to the cost line above.** "× 60 intervals" assumes 40-step
+  intervals. The probe saves every **20** steps, so × 60 would give half the real
+  cost. The projection used instead is seconds per nominal step (mean of the last
+  3 intervals ÷ 20) × 2400. Script: `W:\temp\claude\spiral-gas\bulgegas\cost.py`.
+  It reads the snapshot file times, and on `sf4` it reproduces 61/166/345/222/269 s.
+- **Check that the control matches:** the IC line has halo 80000, bulge 9612 and
+  ε 0.01, the same as `bulge_120k` (9612 bulge stars). The disk particle mass is
+  8.5e-6, i.e. × 0.85, as expected.
+- **Cost:** 2865 real steps for 200 nominal (14.3×; `sf48` 13.4×), 2512 s. The
+  intervals were 76 97 143 177 242 345 331 298 317 **485** s. They flattened at
+  about 300–350 s, then the last interval jumped. The projection is **12.2 h**,
+  so **GO** (≤ 18 h). Two bounds make it a floor, not a forecast: at the worst
+  interval (485 s) it is 16.2 h, and the same method came out about 25% low on
+  `sf4` → `sf48`. The full run is watched and stopped if its intervals head past
+  18 h.
+- **Central burst: no stop.** Gas converted by t = 4 is **11.3%** (line 20%;
+  `sf4` 7.2%). Of the formed stars, **2.6%** sit inside R < 0.1 and **37%** inside
+  R < 0.3 (`sf4`: 0% and 55%). The deeper centre did NOT pull star formation
+  inward over the first t = 4. Script: `bulgegas\burst.py`; radii are measured
+  from the old disk's centre of mass.
+- **Smallest step:** not printed by the binary, so it is not reported. The mean
+  step is 0.02 / 14.3 ≈ 0.0014.
+
 **Step 2 — full run to t = 48.**
 - Use a copy of the probe TOML with 2400 steps and a snapshot every 40: 61
   snapshots, the house cadence. Output goes to

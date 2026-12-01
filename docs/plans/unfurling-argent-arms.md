@@ -858,7 +858,23 @@ graded at exposure 1, acts as about 0.6 at the spiral's exposure of 0.03.
    - **Why the arms fade later:** in the data itself the gas arms thin out late
      (the face-on gas map, column 3), so the grid-smear risk is not what limits
      them.
-   - The user judges. Steps 2–3 have not been tried yet.
+   - The user judges. **User pick (2026-12-01): 2000.** Their direction: aim for
+     blue *stars* (clumps on the arms) rather than diffuse blue glow, and less
+     yellow overall.
+   **Steps 2–3 result (2026-12-01), all on top of emissivity 2000,
+   `sf_progenitors = [2]`, sheets `W:\temp\claude\spiral-gas\look\sheet_d*.png`
+   (baseline column = e2000):**
+   - `palette[1]` × 0.5 (d50) and × 0.25 (d25). Dimming the old disk is the
+     big lever: at × 0.25 the spiral arms read clearly at **all four** times,
+     including t = 32 and 40 where e2000 was a white blob. Lit-pixel blue/red
+     ratio 0.97 (e2000) → 1.03 (d50) → 1.13 (d25); core at 255 at t = 40 falls
+     0.025% → 0.007% → 0.005%.
+   - `[look.age] boost = 3` on top of d50 (d50b3): **no visible change**, lit-pixel
+     colour identical to d50; only the very core brightens a hair (at-255 0.0066%
+     → 0.0072%). As predicted: this run's young stars sit in the centre, not on
+     the arms, so a young-star boost has nothing to light up on the arms.
+   - So the blue now comes from the gas glow, not from stars. Blue *stars* on the
+     arms need stars born there, which is the S3c run's question, not a look knob.
 2. **Dim the old disk relative to the gas, but NOT by darkening its palette alone.**
    The star-formation compression proxy blends toward a fixed absolute colour, so
    a dimmed palette makes the compressed regions the brightest thing in the frame

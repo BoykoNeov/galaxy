@@ -845,6 +845,20 @@ graded at exposure 1, acts as about 0.6 at the spiral's exposure of 0.03.
 1. **Gas emissivity** (above). Gas **opacity** (now 100) comes second. Opacity
    darkens the light behind the gas, which can add realistic dust lanes or swallow
    the arms.
+   **Result (2026-12-01): the cause was right, and emissivity alone brings the
+   arms out.** The sweep was 200 / 600 / 2000 against the baseline, with sheets in
+   `W:\temp\claude\spiral-gas\look\sheet_e*.png`.
+   - **At 2000:** blue trailing arms are plain at t = 16 and 24, and faint at
+     t = 32 and 40.
+   - **At 600:** the arms are faint at 16 and 24, and barely there later.
+   - **At 200:** about the same as the baseline.
+   - **The core is not clipped at any of them.** At t = 40 the share of pixels at
+     255 goes 0.020% (baseline) → 0.021% (600) → 0.025% (2000), and the peak
+     pixel line is 170 → 178 → 195.
+   - **Why the arms fade later:** in the data itself the gas arms thin out late
+     (the face-on gas map, column 3), so the grid-smear risk is not what limits
+     them.
+   - The user judges. Steps 2–3 have not been tried yet.
 2. **Dim the old disk relative to the gas, but NOT by darkening its palette alone.**
    The star-formation compression proxy blends toward a fixed absolute colour, so
    a dimmed palette makes the compressed regions the brightest thing in the frame

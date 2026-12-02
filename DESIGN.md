@@ -926,6 +926,30 @@ late-time positions — N-body is chaotic).
       polite stepping (time-sized chunks) is the safe path until full-speed batching is
       time-capped. `bench_step_cost` now waits for completion and adds a concentrated IC.
       Plan: `docs/plans/resumed-silicon-torrent.md` (G1).
+  - **Parallel LBVH build + 60-bit Morton keys (G1a/G1c, 2026-12-02).** The deferred "scale
+    refinement" of M4d–M4f, landed in `gpu/src/lbvh_parallel.rs` and used by `FusedCore` (so by
+    `GpuLbvhFused` and `GpuResidentLeapfrog`); the single-invocation stages stay as the
+    reference-grade chain behind `GpuLbvh`.
+    - **Sort:** stable multi-workgroup LSD radix (block histogram via workgroup integer atomics →
+      one-workgroup column scan → scatter with in-block rank), eight 8-bit passes over the key.
+    - **Aggregate + flatten structure: level-synchronous on the Karras prefix length δ.** A
+      child's δ is strictly greater than its parent's, so one dispatch per δ level (high → low)
+      folds every node exactly once from final children, and one per level (low → high) hands
+      DFS slots down. No subtree-size pass: an internal node over leaves `[lo, hi]` spans
+      `2(hi−lo+1)−1` slots and leaf `k`'s body slot is `k`. No float atomics, no cross-workgroup
+      ordering (WGSL has no device-scope fence) — deterministic, and **bit-identical** to the
+      serial chain (the M4h fused-vs-reference gate still holds exactly).
+    - **Keys: 60-bit Morton (20 bits per axis), a `u64` of two 30-bit words**
+      (`galaxy_solvers::morton_key`; the GPU carries `vec2<u32>(low, high)`, the same bytes).
+      Why: one S3c particle at r = 442 stretched the 1024³ grid to cells 0.47 wide (half the
+      mass is inside r = 0.74), 95 % of particles shared a code, the index tie-break split them
+      by array position, and traversal ran ~20× its uniform-cloud cost. δ now ranges `[0, 96)`.
+      Cost: f32 quantization keeps only ~4 bits of headroom over a 20-bit lane, so GPU lanes
+      match the f64 reference exactly for ~92 % of particles (was > 95 %); ±1 lane still holds.
+    - **Measured (RTX 5090, resident step timed to completion, 137,612 particles, S3c t = 24):**
+      galaxy 523 → 283 (G1a) → **23 ms**; CPU Barnes–Hut gravity on 16 threads is 548 ms. A
+      uniform ball of the same N: 251 → 12.7 → 17.8 ms (the 60-bit keys cost twice the sort
+      passes and 96 vs 64 level dispatches — fixed overhead, the next refinement).
   - **Remaining M4+:** the still-untouched **PM / TreePM / gas (SPH) / cosmology** (Friedmann
     Background + periodic solver + IC pipeline). M4i/M4j/M4k keep the *leapfrog + LBVH* path
     resident and throughput-tuned; extending residency to those solvers/integrators is future work.

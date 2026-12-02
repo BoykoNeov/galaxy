@@ -12,7 +12,7 @@
 //! `theta → 0`.
 //!
 //! ## θ→0 is where the end-to-end f32 topology straddle is finally checked
-//! The f32 Morton stage can quantize a coordinate into a different 1024³ cell than the f64
+//! The f32 Morton stage can quantize a coordinate into a different Morton cell than the f64
 //! reference (the M4c divergence), so the GPU's tree *topology* may differ from the CPU
 //! `Lbvh`'s. θ→0 opens every node down to its leaves, so the walk *is* direct summation
 //! **regardless of topology** — insensitive to that straddle, yet still catching any dropped

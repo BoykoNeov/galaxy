@@ -618,7 +618,8 @@ fn bench_step_cost() {
          MAX_BATCH = {}",
         GpuResidentLeapfrog::MAX_BATCH
     );
-    let ics: [(&str, fn(u64, usize) -> State); 2] = [
+    type Ic = fn(u64, usize) -> State;
+    let ics: [(&str, Ic); 2] = [
         ("diffuse cluster", cluster),
         ("cusp + far outlier", concentrated),
     ];

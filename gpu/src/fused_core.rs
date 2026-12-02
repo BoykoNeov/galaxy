@@ -385,14 +385,15 @@ impl FusedCore {
         // bodies: seeded, read by morton/gather/traverse (COPY_DST so a wrapper can upload; the
         // resident stepper mutates it in place with its drift kernel, and reads it back on
         // snapshot — hence COPY_SRC). lanes: morton scratch. key_a/idx_a seeded (idx via a
-        // wrapper); result of the 4-pass sort lands back in A. parent: NO_PARENT-seeded, then
+        // wrapper); result of the 8-pass sort lands back in A. parent: NO_PARENT-seeded, then
         // build_tree overwrites non-root slots. accel: written by
         // traverse, COPY_SRC for readback.
         let bodies = make("fused-bodies", f4(n), store | cdst | csrc);
         let bbox = make("fused-bbox", 32, store);
         let lanes = make("fused-lanes", u4(n), store);
-        let key_a = make("fused-key-a", u1(n), store);
-        let key_b = make("fused-key-b", u1(n), store);
+        // Keys are the two-word 60-bit Morton keys (`vec2<u32>`, 8 bytes each).
+        let key_a = make("fused-key-a", 2 * u1(n), store);
+        let key_b = make("fused-key-b", 2 * u1(n), store);
         let idx_a = make("fused-idx-a", u1(n), store | cdst);
         let idx_b = make("fused-idx-b", u1(n), store);
         let sorted_leaf = make("fused-sorted-leaf", f4(n), store);
@@ -626,7 +627,7 @@ impl FusedCore {
             &res.morton_bg,
             wide(n),
         );
-        // Sort: four parallel stable radix passes (ping-pong; result back in key_a/idx_a).
+        // Sort: eight parallel stable radix passes over the 64-bit key (ping-pong; result back in key_a/idx_a).
         self.par.encode_sort(enc, &res.sort_bgs, n);
         // Gather sorted leaves, build the Karras tree, aggregate level by level (δ high → low).
         pass(

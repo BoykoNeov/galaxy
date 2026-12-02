@@ -547,6 +547,201 @@ impl GpuLbvhFlattener {
         sorted_mass: &[f64],
         order: &[u32],
     ) -> GpuLbvhFlat {
-        todo!("G1c: two-word keys")
+        let n = sorted_codes.len();
+        assert_eq!(sorted_pos.len(), n, "sorted_pos length must equal N");
+        assert_eq!(sorted_mass.len(), n, "sorted_mass length must equal N");
+        assert_eq!(order.len(), n, "order length must equal N");
+
+        if n == 0 {
+            return GpuLbvhFlat::empty();
+        }
+        if n == 1 {
+            // A single leaf is the whole flat tree — no dispatch (matches the reference).
+            let p = [
+                sorted_pos[0].x as f32,
+                sorted_pos[0].y as f32,
+                sorted_pos[0].z as f32,
+            ];
+            return GpuLbvhFlat {
+                n: 1,
+                center: vec![p],
+                half_extents: vec![[0.0, 0.0, 0.0]],
+                com: vec![p],
+                mass: vec![sorted_mass[0] as f32],
+                delta: vec![0.0],
+                next: vec![1],
+                body_start: vec![0],
+                body_count: vec![1],
+                leaf_bodies: vec![order[0]],
+            };
+        }
+
+        // Build the M4e pointer tree on the GPU, then re-upload it for the flatten.
+        let tree = self.builder.build(sorted_codes, sorted_pos, sorted_mass);
+        let total = 2 * n - 1;
+
+        // Pack the pointer tree for the flatten device: children interleaved (L at 2i, R at
+        // 2i+1), and the aggregate AABB/com/mass as vec4 (com carries mass in w).
+        let children: Vec<u32> = (0..n - 1)
+            .flat_map(|i| [tree.left[i], tree.right[i]])
+            .collect();
+        let node_min: Vec<[f32; 4]> = tree
+            .aabb_min
+            .iter()
+            .map(|c| [c[0], c[1], c[2], 0.0])
+            .collect();
+        let node_max: Vec<[f32; 4]> = tree
+            .aabb_max
+            .iter()
+            .map(|c| [c[0], c[1], c[2], 0.0])
+            .collect();
+        let node_com: Vec<[f32; 4]> = tree
+            .com
+            .iter()
+            .zip(&tree.mass)
+            .map(|(c, &m)| [c[0], c[1], c[2], m])
+            .collect();
+
+        self.ensure_capacity(n);
+
+        let params = Params {
+            n: n as u32,
+            _pad: [0; 3],
+        };
+        self.queue
+            .write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
+        let write = |buf: &Option<wgpu::Buffer>, data: &[u8]| {
+            self.queue
+                .write_buffer(buf.as_ref().expect("buffers ensured above"), 0, data);
+        };
+        write(&self.children_buf, bytemuck::cast_slice(&children));
+        write(&self.parent_buf, bytemuck::cast_slice(&tree.parent));
+        write(&self.order_buf, bytemuck::cast_slice(order));
+        write(&self.node_min_buf, bytemuck::cast_slice(&node_min));
+        write(&self.node_max_buf, bytemuck::cast_slice(&node_max));
+        write(&self.node_com_buf, bytemuck::cast_slice(&node_com));
+
+        let struct_bg = self.struct_bg.as_ref().expect("bind group ensured above");
+        let geom_bg = self.geom_bg.as_ref().expect("bind group ensured above");
+
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        // Single-invocation DFS structure pass, then the parallel geometry gather.
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("gpu-lbvh-flatten-structure-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.structure_pipeline);
+            pass.set_bind_group(0, struct_bg, &[]);
+            pass.dispatch_workgroups(1, 1, 1); // single invocation (see module doc)
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("gpu-lbvh-flatten-geometry-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.geometry_pipeline);
+            pass.set_bind_group(0, geom_bg, &[]);
+            pass.dispatch_workgroups((total as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
+        }
+
+        // Copy results to the mappable readback buffers.
+        let uvec4_total = (total * 16) as u64;
+        let u32_n = (n * 4) as u64;
+        let meta_buf = self.meta_buf.as_ref().unwrap();
+        let leaf_bodies_buf = self.leaf_bodies_buf.as_ref().unwrap();
+        let geo0_buf = self.geo0_buf.as_ref().unwrap();
+        let geo1_buf = self.geo1_buf.as_ref().unwrap();
+        let geo2_buf = self.geo2_buf.as_ref().unwrap();
+        let meta_rb = self.meta_rb.as_ref().unwrap();
+        let leaf_bodies_rb = self.leaf_bodies_rb.as_ref().unwrap();
+        let geo0_rb = self.geo0_rb.as_ref().unwrap();
+        let geo1_rb = self.geo1_rb.as_ref().unwrap();
+        let geo2_rb = self.geo2_rb.as_ref().unwrap();
+        enc.copy_buffer_to_buffer(meta_buf, 0, meta_rb, 0, uvec4_total);
+        enc.copy_buffer_to_buffer(leaf_bodies_buf, 0, leaf_bodies_rb, 0, u32_n);
+        enc.copy_buffer_to_buffer(geo0_buf, 0, geo0_rb, 0, uvec4_total);
+        enc.copy_buffer_to_buffer(geo1_buf, 0, geo1_rb, 0, uvec4_total);
+        enc.copy_buffer_to_buffer(geo2_buf, 0, geo2_rb, 0, uvec4_total);
+        self.queue.submit([enc.finish()]);
+
+        // Map all five readbacks, wait once, read. A map failure is a genuine GPU loss.
+        let slices = [
+            meta_rb.slice(..uvec4_total),
+            leaf_bodies_rb.slice(..u32_n),
+            geo0_rb.slice(..uvec4_total),
+            geo1_rb.slice(..uvec4_total),
+            geo2_rb.slice(..uvec4_total),
+        ];
+        let (tx, rx) = std::sync::mpsc::channel();
+        for slice in &slices {
+            let tx = tx.clone();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        }
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("gpu poll failed");
+        for _ in 0..slices.len() {
+            rx.recv()
+                .expect("map channel closed")
+                .expect("gpu buffer map failed");
+        }
+
+        // slot_meta = [next, body_start, body_count, unified] per DFS slot.
+        let meta_data = slices[0].get_mapped_range();
+        let slot_meta: &[u32] = bytemuck::cast_slice(&meta_data);
+        let next: Vec<u32> = (0..total).map(|d| slot_meta[d * 4]).collect();
+        let body_start: Vec<u32> = (0..total).map(|d| slot_meta[d * 4 + 1]).collect();
+        let body_count: Vec<u32> = (0..total).map(|d| slot_meta[d * 4 + 2]).collect();
+        drop(meta_data);
+
+        let leaf_bodies: Vec<u32> =
+            bytemuck::cast_slice::<u8, u32>(&slices[1].get_mapped_range())[..n].to_vec();
+
+        let unpack3 = |slice: &wgpu::BufferSlice| -> Vec<[f32; 3]> {
+            let data = slice.get_mapped_range();
+            let f: &[f32] = bytemuck::cast_slice(&data);
+            (0..total)
+                .map(|d| [f[d * 4], f[d * 4 + 1], f[d * 4 + 2]])
+                .collect()
+        };
+        let geo0_data = slices[2].get_mapped_range();
+        let g0: &[f32] = bytemuck::cast_slice(&geo0_data);
+        let center: Vec<[f32; 3]> = (0..total)
+            .map(|d| [g0[d * 4], g0[d * 4 + 1], g0[d * 4 + 2]])
+            .collect();
+        let delta: Vec<f32> = (0..total).map(|d| g0[d * 4 + 3]).collect();
+        drop(geo0_data);
+        let geo1_data = slices[3].get_mapped_range();
+        let g1: &[f32] = bytemuck::cast_slice(&geo1_data);
+        let half_extents: Vec<[f32; 3]> = (0..total)
+            .map(|d| [g1[d * 4], g1[d * 4 + 1], g1[d * 4 + 2]])
+            .collect();
+        let mass: Vec<f32> = (0..total).map(|d| g1[d * 4 + 3]).collect();
+        drop(geo1_data);
+        let com = unpack3(&slices[4]);
+
+        meta_rb.unmap();
+        leaf_bodies_rb.unmap();
+        geo0_rb.unmap();
+        geo1_rb.unmap();
+        geo2_rb.unmap();
+
+        GpuLbvhFlat {
+            n,
+            center,
+            half_extents,
+            com,
+            mass,
+            delta,
+            next,
+            body_start,
+            body_count,
+            leaf_bodies,
+        }
     }
 }

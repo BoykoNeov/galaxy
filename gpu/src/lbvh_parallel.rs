@@ -11,7 +11,8 @@
 //! device-scope fence), so every result is still deterministic on a given device.
 //!
 //! ## Sort: multi-workgroup stable LSD radix
-//! Four 8-bit passes, ping-ponging `(key, index)` buffers. Each pass is three dispatches:
+//! Eight 8-bit passes over the 64-bit key ([`galaxy_solvers::morton_key`], carried as
+//! `vec2<u32>(low, high)`), ping-ponging `(key, index)` buffers. Each pass is three dispatches:
 //! 1. `rs_hist` — one workgroup per 256-element block counts its digits (integer
 //!    workgroup atomics: a count is order-independent) into `block_hist[block·256 + digit]`.
 //! 2. `rs_scan` — one workgroup: thread `d` scans digit `d`'s column over the blocks
@@ -27,7 +28,7 @@
 //! Each internal node's range `[lo, hi]` has a common key prefix of length δ (the
 //! `delta_node` the Karras search already computes), and a child's prefix is **strictly
 //! longer** than its parent's (the split is the first bit past the parent's prefix). With
-//! 30-bit codes plus the index tie-break (`32 + clz`), δ ∈ `[0, 64)`. So:
+//! 64-bit keys plus the index tie-break (`64 + clz`), δ ∈ `[0, 96)`. So:
 //! * **aggregate** = one dispatch per level, δ high → low: a node folds its two children
 //!   only when its δ matches, by which time both children (higher δ) are final. Each node
 //!   folds exactly once, from its stored `(left, right)` in fixed order — the same fold as
@@ -57,19 +58,19 @@ use crate::{GpuError, GpuLbvhFlat, GpuLbvhTree, GpuSort};
 
 /// Elements per radix block = workgroup width of the per-element kernels.
 pub(crate) const WG: u32 = 256;
-/// Radix passes for a `u32` key (4 × 8 bits).
-pub(crate) const SORT_PASSES: usize = 4;
-/// Distinct Karras prefix lengths δ for 30-bit codes + the 32-bit index tie-break.
-pub(crate) const MAX_LEVELS: u32 = 64;
+/// Radix passes for the 64-bit key (8 × 8 bits; even, so the result lands back in buffer A).
+pub(crate) const SORT_PASSES: usize = 8;
+/// Distinct Karras prefix lengths δ for 64-bit keys + the 32-bit index tie-break.
+pub(crate) const MAX_LEVELS: u32 = 96;
 
 /// Stable multi-workgroup LSD radix pass (three entry points, one bind group).
 pub(crate) const SORT_SHADER: &str = r#"
 struct SortParams { n: u32, shift: u32, nb: u32, pad: u32 };
 
 @group(0) @binding(0) var<uniform>             params:     SortParams;
-@group(0) @binding(1) var<storage, read>       src_keys:   array<u32>;
+@group(0) @binding(1) var<storage, read>       src_keys:   array<vec2<u32>>; // (low, high)
 @group(0) @binding(2) var<storage, read>       src_idx:    array<u32>;
-@group(0) @binding(3) var<storage, read_write> dst_keys:   array<u32>;
+@group(0) @binding(3) var<storage, read_write> dst_keys:   array<vec2<u32>>;
 @group(0) @binding(4) var<storage, read_write> dst_idx:    array<u32>;
 @group(0) @binding(5) var<storage, read_write> block_hist: array<u32>; // [block*256 + digit]
 @group(0) @binding(6) var<storage, read_write> digit_base: array<u32>; // [digit]
@@ -80,6 +81,13 @@ var<workgroup> cnt:  array<atomic<u32>, 256>;
 var<workgroup> sdig: array<u32, 256>;
 var<workgroup> ssum: array<u32, 256>;
 
+// Byte `shift / 8` of the 64-bit key (shift < 32 → low word, else high word).
+fn digit_of(k: vec2<u32>) -> u32 {
+    var w = k.x;
+    if (params.shift >= 32u) { w = k.y; }
+    return (w >> (params.shift & 31u)) & 0xffu;
+}
+
 @compute @workgroup_size(256)
 fn rs_hist(@builtin(local_invocation_id) lid: vec3<u32>,
            @builtin(workgroup_id) wid: vec3<u32>) {
@@ -87,7 +95,7 @@ fn rs_hist(@builtin(local_invocation_id) lid: vec3<u32>,
     workgroupBarrier();
     let i = wid.x * WG + lid.x;
     if (i < params.n) {
-        let d = (src_keys[i] >> params.shift) & 0xffu;
+        let d = digit_of(src_keys[i]);
         atomicAdd(&cnt[d], 1u);
     }
     workgroupBarrier();
@@ -123,13 +131,13 @@ fn rs_scatter(@builtin(local_invocation_id) lid: vec3<u32>,
               @builtin(workgroup_id) wid: vec3<u32>) {
     let i = wid.x * WG + lid.x;
     let live = i < params.n;
-    var key = 0u;
+    var key = vec2<u32>(0u, 0u);
     var idx = 0u;
     var d = 0xffffffffu;                       // sentinel: matches no real digit
     if (live) {
         key = src_keys[i];
         idx = src_idx[i];
-        d = (key >> params.shift) & 0xffu;
+        d = digit_of(key);
     }
     sdig[lid.x] = d;
     workgroupBarrier();
@@ -147,13 +155,14 @@ fn rs_scatter(@builtin(local_invocation_id) lid: vec3<u32>,
 
 /// Karras build (one invocation per internal node) that also records each node's leaf
 /// range and prefix length δ for the level-synchronous passes. The search is the M4e
-/// `build_tree` verbatim (signed `i32` δ — a `u32` port wins every boundary comparison).
+/// `build_tree` verbatim (signed `i32` δ — a `u32` port wins every boundary comparison);
+/// δ is the 64-bit common-prefix length of `galaxy_solvers::lbvh::delta`.
 pub(crate) const TREE_SHADER: &str = r#"
 const NO_PARENT: u32 = 0xffffffffu;
 struct Params { n: u32, pad0: u32, pad1: u32, pad2: u32 };
 
 @group(0) @binding(0) var<uniform>             params:    Params;
-@group(0) @binding(1) var<storage, read>       codes:     array<u32>;
+@group(0) @binding(1) var<storage, read>       codes:     array<vec2<u32>>;  // (low, high)
 @group(0) @binding(2) var<storage, read_write> children:  array<u32>;        // L at 2i, R at 2i+1
 @group(0) @binding(3) var<storage, read_write> parent:    array<u32>;        // per unified node
 @group(0) @binding(4) var<storage, read_write> node_info: array<vec4<u32>>;  // lo, hi, delta, 0
@@ -163,10 +172,13 @@ fn delta(a: i32, b: i32) -> i32 {
     if (b < 0 || b >= n) { return -1; }
     let ca = codes[a];
     let cb = codes[b];
-    if (ca == cb) {
-        return 32 + i32(countLeadingZeros(u32(a) ^ u32(b)));
+    if (ca.y != cb.y) {
+        return i32(countLeadingZeros(ca.y ^ cb.y));
     }
-    return i32(countLeadingZeros(ca ^ cb));
+    if (ca.x != cb.x) {
+        return 32 + i32(countLeadingZeros(ca.x ^ cb.x));
+    }
+    return 64 + i32(countLeadingZeros(u32(a) ^ u32(b)));
 }
 
 @compute @workgroup_size(256)
@@ -346,7 +358,7 @@ pub(crate) fn sort_blocks(n: usize) -> u32 {
     (n as u32).div_ceil(WG)
 }
 
-/// The radix-pass uniforms for `n` (pass `p` sorts on bits `8p..8p+8`).
+/// The radix-pass uniforms for `n` (pass `p` sorts on key bits `8p..8p+8`).
 pub(crate) fn sort_params(n: usize) -> [SortParams; SORT_PASSES] {
     std::array::from_fn(|p| SortParams {
         n: n as u32,
@@ -748,14 +760,63 @@ impl GpuLbvhParallel {
     /// Stable parallel radix sort of `codes` by `(code, original index)` — the
     /// [`galaxy_solvers::reference_sort`] order, bit-for-bit.
     pub fn sort(&mut self, codes: &[u64]) -> GpuSort {
-        todo!("G1c: two-word key sort")
+        let n = codes.len();
+        if n == 0 {
+            return GpuSort {
+                order: Vec::new(),
+                sorted_codes: Vec::new(),
+            };
+        }
+        let st = wgpu::BufferUsages::STORAGE;
+        let iota: Vec<u32> = (0..n as u32).collect();
+        let key_a = self.init("par-key-a", bytemuck::cast_slice(codes), st);
+        let idx_a = self.init("par-idx-a", bytemuck::cast_slice(&iota), st);
+        let key_b = self.storage("par-key-b", 8 * n as u64);
+        let idx_b = self.storage("par-idx-b", 4 * n as u64);
+        let hist = self.storage("par-hist", 4 * (WG * sort_blocks(n)) as u64);
+        let base = self.storage("par-digit-base", 4 * WG as u64);
+        let params = sort_params(n);
+        let bgs: [wgpu::BindGroup; SORT_PASSES] = std::array::from_fn(|p| {
+            let ub = self.init(
+                "par-sort-params",
+                bytemuck::bytes_of(&params[p]),
+                wgpu::BufferUsages::UNIFORM,
+            );
+            let (sk, si, dk, di) = if p % 2 == 0 {
+                (&key_a, &idx_a, &key_b, &idx_b)
+            } else {
+                (&key_b, &idx_b, &key_a, &idx_a)
+            };
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("par-sort-bg"),
+                layout: &self.k.sort_bgl,
+                entries: &[
+                    bg_entry(0, &ub),
+                    bg_entry(1, sk),
+                    bg_entry(2, si),
+                    bg_entry(3, dk),
+                    bg_entry(4, di),
+                    bg_entry(5, &hist),
+                    bg_entry(6, &base),
+                ],
+            })
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        self.k.encode_sort(&mut enc, &bgs, n);
+        let out = self.submit_and_read(enc, &[&key_a, &idx_a]);
+        GpuSort {
+            sorted_codes: bytemuck::pod_collect_to_vec(&out[0][..8 * n]),
+            order: bytemuck::cast_slice::<u8, u32>(&out[1])[..n].to_vec(),
+        }
     }
 
     /// The tree + aggregate buffers for `n >= 2`, encoded into `enc`.
     fn encode_build(
         &self,
         enc: &mut wgpu::CommandEncoder,
-        sorted_codes: &[u32],
+        sorted_codes: &[u64],
         sorted_pos: &[DVec3],
         sorted_mass: &[f64],
     ) -> BuildBufs {
@@ -824,7 +885,55 @@ impl GpuLbvhParallel {
         sorted_pos: &[DVec3],
         sorted_mass: &[f64],
     ) -> GpuLbvhTree {
-        todo!("G1c: 64-bit delta")
+        let n = sorted_codes.len();
+        assert_eq!(sorted_pos.len(), n, "sorted_pos length must equal N");
+        assert_eq!(sorted_mass.len(), n, "sorted_mass length must equal N");
+        if n <= 1 {
+            let p: Vec<[f32; 3]> = sorted_pos
+                .iter()
+                .map(|p| [p.x as f32, p.y as f32, p.z as f32])
+                .collect();
+            return GpuLbvhTree {
+                n,
+                left: Vec::new(),
+                right: Vec::new(),
+                parent: vec![NO_PARENT; n],
+                aabb_min: p.clone(),
+                aabb_max: p.clone(),
+                com: p,
+                mass: sorted_mass.iter().map(|&m| m as f32).collect(),
+            };
+        }
+        let total = 2 * n - 1;
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let b = self.encode_build(&mut enc, sorted_codes, sorted_pos, sorted_mass);
+        let out = self.submit_and_read(
+            enc,
+            &[
+                &b.children,
+                &b.parent,
+                &b.node_min,
+                &b.node_max,
+                &b.node_com,
+            ],
+        );
+        let ch: &[u32] = bytemuck::cast_slice(&out[0]);
+        let mn: &[f32] = bytemuck::cast_slice(&out[2]);
+        let mx: &[f32] = bytemuck::cast_slice(&out[3]);
+        let cm: &[f32] = bytemuck::cast_slice(&out[4]);
+        let xyz = |f: &[f32], u: usize| [f[4 * u], f[4 * u + 1], f[4 * u + 2]];
+        GpuLbvhTree {
+            n,
+            left: (0..n - 1).map(|i| ch[2 * i]).collect(),
+            right: (0..n - 1).map(|i| ch[2 * i + 1]).collect(),
+            parent: bytemuck::cast_slice::<u8, u32>(&out[1])[..total].to_vec(),
+            aabb_min: (0..total).map(|u| xyz(mn, u)).collect(),
+            aabb_max: (0..total).map(|u| xyz(mx, u)).collect(),
+            com: (0..total).map(|u| xyz(cm, u)).collect(),
+            mass: (0..total).map(|u| cm[4 * u + 3]).collect(),
+        }
     }
 
     /// [`build`](Self::build), then the level-synchronous DFS flatten and the M4f geometry
@@ -836,7 +945,103 @@ impl GpuLbvhParallel {
         sorted_mass: &[f64],
         order: &[u32],
     ) -> GpuLbvhFlat {
-        todo!("G1c: two-word keys")
+        let n = sorted_codes.len();
+        assert_eq!(sorted_pos.len(), n, "sorted_pos length must equal N");
+        assert_eq!(sorted_mass.len(), n, "sorted_mass length must equal N");
+        assert_eq!(order.len(), n, "order length must equal N");
+        if n == 0 {
+            return GpuLbvhFlat::empty();
+        }
+        if n == 1 {
+            let p = [
+                sorted_pos[0].x as f32,
+                sorted_pos[0].y as f32,
+                sorted_pos[0].z as f32,
+            ];
+            return GpuLbvhFlat {
+                n: 1,
+                center: vec![p],
+                half_extents: vec![[0.0; 3]],
+                com: vec![p],
+                mass: vec![sorted_mass[0] as f32],
+                delta: vec![0.0],
+                next: vec![1],
+                body_start: vec![0],
+                body_count: vec![1],
+                leaf_bodies: vec![order[0]],
+            };
+        }
+        let total = 2 * n - 1;
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        let b = self.encode_build(&mut enc, sorted_codes, sorted_pos, sorted_mass);
+
+        let order_buf = self.init(
+            "par-order",
+            bytemuck::cast_slice(order),
+            wgpu::BufferUsages::STORAGE,
+        );
+        let slot = self.storage("par-slot", 4 * total as u64);
+        let slot_meta = self.storage("par-slot-meta", 16 * total as u64);
+        let leaf_bodies = self.storage("par-leaf-bodies", 4 * n as u64);
+        let geo: [wgpu::Buffer; 3] =
+            std::array::from_fn(|_| self.storage("par-geo", 16 * total as u64));
+        let flat_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("par-flat-bg"),
+            layout: &self.k.flat_bgl,
+            entries: &[
+                bg_entry(0, &b.params),
+                self.k.level_entry(),
+                bg_entry(2, &b.children),
+                bg_entry(3, &b.node_info),
+                bg_entry(4, &order_buf),
+                bg_entry(5, &slot),
+                bg_entry(6, &slot_meta),
+                bg_entry(7, &leaf_bodies),
+            ],
+        });
+        let geom_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("par-geom-bg"),
+            layout: &self.geom_bgl,
+            entries: &[
+                bg_entry(0, &b.params),
+                bg_entry(1, &slot_meta),
+                bg_entry(2, &b.node_min),
+                bg_entry(3, &b.node_max),
+                bg_entry(4, &b.node_com),
+                bg_entry(5, &geo[0]),
+                bg_entry(6, &geo[1]),
+                bg_entry(7, &geo[2]),
+            ],
+        });
+        self.k.encode_flatten(&mut enc, &flat_bg, n);
+        ParallelKernels::pass(
+            &mut enc,
+            "par-geometry",
+            &self.geom_pl,
+            &geom_bg,
+            &[],
+            (total as u32).div_ceil(WG),
+        );
+        let out = self.submit_and_read(enc, &[&slot_meta, &leaf_bodies, &geo[0], &geo[1], &geo[2]]);
+        let meta: &[u32] = bytemuck::cast_slice(&out[0]);
+        let g0: &[f32] = bytemuck::cast_slice(&out[2]);
+        let g1: &[f32] = bytemuck::cast_slice(&out[3]);
+        let g2: &[f32] = bytemuck::cast_slice(&out[4]);
+        let xyz = |f: &[f32], d: usize| [f[4 * d], f[4 * d + 1], f[4 * d + 2]];
+        GpuLbvhFlat {
+            n,
+            center: (0..total).map(|d| xyz(g0, d)).collect(),
+            delta: (0..total).map(|d| g0[4 * d + 3]).collect(),
+            half_extents: (0..total).map(|d| xyz(g1, d)).collect(),
+            mass: (0..total).map(|d| g1[4 * d + 3]).collect(),
+            com: (0..total).map(|d| xyz(g2, d)).collect(),
+            next: (0..total).map(|d| meta[4 * d]).collect(),
+            body_start: (0..total).map(|d| meta[4 * d + 1]).collect(),
+            body_count: (0..total).map(|d| meta[4 * d + 2]).collect(),
+            leaf_bodies: bytemuck::cast_slice::<u8, u32>(&out[1])[..n].to_vec(),
+        }
     }
 }
 

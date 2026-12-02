@@ -65,8 +65,9 @@ fn morton3(x: u32, y: u32, z: u32) -> u32 {
 /// low) — all the Karras build ever compares. The GPU carries it as `vec2<u32>(low, high)`,
 /// which is this `u64`'s little-endian byte layout.
 pub fn morton_key(lanes: [u32; 3]) -> u64 {
-    let _ = lanes;
-    todo!("G1c: 60-bit Morton key")
+    let hi = morton3(lanes[0] >> 10, lanes[1] >> 10, lanes[2] >> 10);
+    let lo = morton3(lanes[0] & 0x3ff, lanes[1] & 0x3ff, lanes[2] & 0x3ff);
+    ((hi as u64) << 32) | lo as u64
 }
 
 /// Quantize a position into its three 20-bit Morton lanes. `bmin` is the cube's low

@@ -1,6 +1,6 @@
 # resumed-silicon-torrent — resume a stopped run, then make the long runs fast on the GPU
 
-**Status: PLANNED (2026-12-01), not started.** Written at the user's request while the
+**Status: G1a–G1c DONE (2026-12-02); G1d measured; R parked; G2–G4 not started.** Written at the user's request while the
 S3c bulge + gas full run (`unfurling-argent-arms.md`, "S3b + S3c") was projecting ~18–21 h
 on the CPU with the RTX 5090 at 2 % use. Order: **R first** (small, protects every long
 run that follows), **then G** (large, measurement-gated). Neither starts while the S3c
@@ -176,3 +176,25 @@ Two independent costs:
 - **G1d — re-measure on the S3c snapshot** and report. Expectation: gravity tens of ms per
   step, not the uniform ball's ~14 ms; then GPU gas (~95 ms/step at t = 24 in G0) is the
   biggest cost, i.e. G2.
+
+### G1 results (2026-12-02)
+
+Commits: G1a parallel build (`4fa6196`), G1b honest bench (`caa644b`), G1c 60-bit keys.
+
+| resident step, timed to completion, 137,612 particles | galaxy (S3c t=24) | uniform ball |
+|-------------------------------------------------------|-------------------|--------------|
+| before G1 (single-thread stages, 30-bit keys)          | 523 ms            | 251 ms       |
+| G1a: parallel sort / aggregate / flatten               | 283 ms            | 12.7 ms      |
+| G1c: + 60-bit keys (galaxy: 0.04 % shared, was 95 %)   | **23 ms**         | 17.8 ms      |
+| CPU Barnes–Hut gravity, 16 threads (G0)                | 548 ms            | —            |
+
+GPU gravity on the galaxy is now ~24× the CPU. Still open:
+- **Full-speed `step_many` is not watchdog-safe at this N** (G1b): 64 steps × 23 ms ≈ 1.5 s
+  in one submit, near the ~2 s TDR (and over it for heavier states). The xtask GPU gas
+  commands use it (`xtask/src/simulate.rs`). Polite mode sizes chunks from measured time and
+  is safe; the fix for full speed (time-capped batches) changes the M4k submit-count gate, so
+  it is a user decision.
+- **Fixed per-step overhead** ~12–17 ms even on small/uniform inputs: 24 sort dispatches plus
+  2 × 96 level dispatches, each its own compute pass. Candidates: skip all-zero high digits,
+  bound the level loop by the actual max δ, fewer passes.
+- **Gas** (G2) — ~95 ms/step of GPU SPH at t = 24 in G0, now the largest GPU cost by far.

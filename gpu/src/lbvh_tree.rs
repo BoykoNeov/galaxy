@@ -9,7 +9,7 @@
 //!
 //! ## Two gates, because the stage is half integer and half f32
 //! The Karras **topology** is a pure-integer function of the sorted codes
-//! (`δ = clz(code_a ^ code_b)`, with a position tie-extension for equal codes), so the
+//! (`δ = clz64(code_a ^ code_b)`, with a position tie-extension for equal codes), so the
 //! GPU `(left, right, parent)` must equal the CPU reference **bit-for-bit** — the
 //! load-bearing gate, exactly like the M4d sort. The **aggregation** runs in f32: its
 //! AABB `min`/`max` folds never round and are order-independent (bit-exact vs an f32 CPU
@@ -95,7 +95,7 @@ const NO_PARENT: u32 = 0xffffffffu;
 struct Params { n: u32, pad0: u32, pad1: u32, pad2: u32 };
 
 @group(0) @binding(0) var<uniform>             params:   Params;
-@group(0) @binding(1) var<storage, read>       codes:    array<u32>;
+@group(0) @binding(1) var<storage, read>       codes:    array<vec2<u32>>; // (low, high)
 @group(0) @binding(2) var<storage, read>       leaf:     array<vec4<f32>>;  // xyz=pos, w=mass
 // Children interleaved (left at 2i, right at 2i+1) — one buffer, to stay within the
 // baseline 8-storage-buffer limit (no adapter narrowing).
@@ -108,18 +108,21 @@ struct Params { n: u32, pad0: u32, pad1: u32, pad2: u32 };
 
 // Augmented-key common-prefix length, SIGNED. delta returns -1 for out-of-range probes,
 // so the whole search runs in i32 (a u32 port would treat -1 as 0xFFFFFFFF and win every
-// boundary comparison). Mirrors galaxy_solvers::lbvh::delta: on a code tie, extend into
-// the distinct sorted positions (32 + clz(a ^ b)); countLeadingZeros(0u) == 32u matches
-// Rust u32::leading_zeros.
+// boundary comparison). Mirrors galaxy_solvers::lbvh::delta over the 64-bit key carried as
+// vec2(low, high): clz64 = clz(high) if the high words differ, else 32 + clz(low); on a full
+// tie, extend into the distinct sorted positions (64 + clz(a ^ b)).
 fn delta(a: i32, b: i32) -> i32 {
     let n = i32(params.n);
     if (b < 0 || b >= n) { return -1; }
     let ca = codes[a];
     let cb = codes[b];
-    if (ca == cb) {
-        return 32 + i32(countLeadingZeros(u32(a) ^ u32(b)));
+    if (ca.y != cb.y) {
+        return i32(countLeadingZeros(ca.y ^ cb.y));
     }
-    return i32(countLeadingZeros(ca ^ cb));
+    if (ca.x != cb.x) {
+        return 32 + i32(countLeadingZeros(ca.x ^ cb.x));
+    }
+    return 64 + i32(countLeadingZeros(u32(a) ^ u32(b)));
 }
 
 // One Karras internal node per invocation (Karras 2012, Algorithms 3-4). Race-free: writes
@@ -358,7 +361,6 @@ impl GpuLbvhBuilder {
             return;
         }
         let total = 2 * n - 1;
-        let u32_n = (n * 4) as u64;
         let vec4_n = (n * 16) as u64;
         let u32_children = ((n - 1) * 2 * 4) as u64; // interleaved left/right
         let u32_nm1 = ((n - 1) * 4) as u64;
@@ -379,7 +381,7 @@ impl GpuLbvhBuilder {
         let csrc = wgpu::BufferUsages::COPY_SRC;
         let mapread = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
 
-        let codes_buf = make("gpu-lbvh-codes", u32_n, storage | cdst);
+        let codes_buf = make("gpu-lbvh-codes", (n * 8) as u64, storage | cdst);
         let leaf_buf = make("gpu-lbvh-leaf", vec4_n, storage | cdst);
         let children_buf = make("gpu-lbvh-children", u32_children, storage | csrc);
         let parent_buf = make("gpu-lbvh-parent", u32_total, storage | cdst | csrc);
@@ -464,6 +466,185 @@ impl GpuLbvhBuilder {
         sorted_pos: &[DVec3],
         sorted_mass: &[f64],
     ) -> GpuLbvhTree {
-        todo!("G1c: 64-bit delta")
+        let n = sorted_codes.len();
+        assert_eq!(sorted_pos.len(), n, "sorted_pos length must equal N");
+        assert_eq!(sorted_mass.len(), n, "sorted_mass length must equal N");
+
+        if n == 0 {
+            return GpuLbvhTree {
+                n: 0,
+                left: Vec::new(),
+                right: Vec::new(),
+                parent: Vec::new(),
+                aabb_min: Vec::new(),
+                aabb_max: Vec::new(),
+                com: Vec::new(),
+                mass: Vec::new(),
+            };
+        }
+        if n == 1 {
+            // A single leaf is the whole tree — no dispatch (matches the solver convention).
+            let p = [
+                sorted_pos[0].x as f32,
+                sorted_pos[0].y as f32,
+                sorted_pos[0].z as f32,
+            ];
+            return GpuLbvhTree {
+                n: 1,
+                left: Vec::new(),
+                right: Vec::new(),
+                parent: vec![NO_PARENT],
+                aabb_min: vec![p],
+                aabb_max: vec![p],
+                com: vec![p],
+                mass: vec![sorted_mass[0] as f32],
+            };
+        }
+
+        self.ensure_capacity(n);
+        let total = 2 * n - 1;
+
+        // Upload params + codes + the packed leaf payload (xyz = position, w = mass, f32).
+        let params = Params {
+            n: n as u32,
+            _pad: [0; 3],
+        };
+        self.queue
+            .write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
+        let codes_buf = self.codes_buf.as_ref().expect("buffers ensured above");
+        self.queue
+            .write_buffer(codes_buf, 0, bytemuck::cast_slice(sorted_codes));
+        let leaf_data: Vec<[f32; 4]> = sorted_pos
+            .iter()
+            .zip(sorted_mass)
+            .map(|(p, &m)| [p.x as f32, p.y as f32, p.z as f32, m as f32])
+            .collect();
+        let leaf_buf = self.leaf_buf.as_ref().expect("buffers ensured above");
+        self.queue
+            .write_buffer(leaf_buf, 0, bytemuck::cast_slice(&leaf_data));
+
+        // Initialize every parent to NO_PARENT (0xFFFFFFFF): build_tree overwrites every
+        // non-root slot, and this leaves the root's as the aggregation's stop sentinel.
+        // (A zeroing clear_buffer would be wrong — NO_PARENT is all-ones, not zero.)
+        let parent_init = vec![NO_PARENT; total];
+        let parent_buf = self.parent_buf.as_ref().expect("buffers ensured above");
+        self.queue
+            .write_buffer(parent_buf, 0, bytemuck::cast_slice(&parent_init));
+
+        let bind_group = self.bind_group.as_ref().expect("bind group ensured above");
+        let counter_buf = self.counter_buf.as_ref().expect("buffers ensured above");
+
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        // Parallel Karras tree-build: one invocation per internal node.
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("gpu-lbvh-build-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.build_pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups((n as u32 - 1).div_ceil(WORKGROUP_SIZE), 1, 1);
+        }
+        // Zero the visit counter, then the single-invocation bottom-up aggregation.
+        enc.clear_buffer(counter_buf, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("gpu-lbvh-aggregate-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.aggregate_pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1); // single invocation (see module doc)
+        }
+
+        // Copy the results to the mappable readback buffers.
+        let children_buf = self.children_buf.as_ref().unwrap();
+        let node_min_buf = self.node_min_buf.as_ref().unwrap();
+        let node_max_buf = self.node_max_buf.as_ref().unwrap();
+        let node_com_buf = self.node_com_buf.as_ref().unwrap();
+        let children_rb = self.children_rb.as_ref().unwrap();
+        let parent_rb = self.parent_rb.as_ref().unwrap();
+        let node_min_rb = self.node_min_rb.as_ref().unwrap();
+        let node_max_rb = self.node_max_rb.as_ref().unwrap();
+        let node_com_rb = self.node_com_rb.as_ref().unwrap();
+        let u32_children = ((n - 1) * 2 * 4) as u64;
+        let u32_total = (total * 4) as u64;
+        let vec4_total = (total * 16) as u64;
+        enc.copy_buffer_to_buffer(children_buf, 0, children_rb, 0, u32_children);
+        enc.copy_buffer_to_buffer(parent_buf, 0, parent_rb, 0, u32_total);
+        enc.copy_buffer_to_buffer(node_min_buf, 0, node_min_rb, 0, vec4_total);
+        enc.copy_buffer_to_buffer(node_max_buf, 0, node_max_rb, 0, vec4_total);
+        enc.copy_buffer_to_buffer(node_com_buf, 0, node_com_rb, 0, vec4_total);
+        self.queue.submit([enc.finish()]);
+
+        // Map all five readbacks, wait once, read. A map failure is a genuine GPU loss
+        // (new() validated the device), so it panics rather than corrupt state — matching
+        // the other GPU stages.
+        let slices = [
+            children_rb.slice(..u32_children),
+            parent_rb.slice(..u32_total),
+            node_min_rb.slice(..vec4_total),
+            node_max_rb.slice(..vec4_total),
+            node_com_rb.slice(..vec4_total),
+        ];
+        let (tx, rx) = std::sync::mpsc::channel();
+        for slice in &slices {
+            let tx = tx.clone();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        }
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("gpu poll failed");
+        for _ in 0..slices.len() {
+            rx.recv()
+                .expect("map channel closed")
+                .expect("gpu buffer map failed");
+        }
+
+        // Split the interleaved children (left at 2i, right at 2i+1) back into two arrays.
+        let children_data = slices[0].get_mapped_range();
+        let ch: &[u32] = bytemuck::cast_slice(&children_data);
+        let left: Vec<u32> = (0..n - 1).map(|i| ch[2 * i]).collect();
+        let right: Vec<u32> = (0..n - 1).map(|i| ch[2 * i + 1]).collect();
+        drop(children_data);
+        let parent: Vec<u32> =
+            bytemuck::cast_slice::<u8, u32>(&slices[1].get_mapped_range())[..total].to_vec();
+        let unpack3 = |slice: &wgpu::BufferSlice| -> Vec<[f32; 3]> {
+            let data = slice.get_mapped_range();
+            let f: &[f32] = bytemuck::cast_slice(&data);
+            (0..total)
+                .map(|u| [f[u * 4], f[u * 4 + 1], f[u * 4 + 2]])
+                .collect()
+        };
+        let aabb_min = unpack3(&slices[2]);
+        let aabb_max = unpack3(&slices[3]);
+        let com_data = slices[4].get_mapped_range();
+        let com_f: &[f32] = bytemuck::cast_slice(&com_data);
+        let com: Vec<[f32; 3]> = (0..total)
+            .map(|u| [com_f[u * 4], com_f[u * 4 + 1], com_f[u * 4 + 2]])
+            .collect();
+        let mass: Vec<f32> = (0..total).map(|u| com_f[u * 4 + 3]).collect();
+        drop(com_data);
+
+        children_rb.unmap();
+        parent_rb.unmap();
+        node_min_rb.unmap();
+        node_max_rb.unmap();
+        node_com_rb.unmap();
+
+        GpuLbvhTree {
+            n,
+            left,
+            right,
+            parent,
+            aabb_min,
+            aabb_max,
+            com,
+            mass,
+        }
     }
 }

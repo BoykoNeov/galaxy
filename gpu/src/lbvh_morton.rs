@@ -2,7 +2,8 @@
 //! GPU-resident LBVH build (DESIGN M4c).
 //!
 //! Given particle positions it computes, on the GPU (wgpu compute, **f32**), the root
-//! bounding box and the per-particle 30-bit Morton codes + their three quantized lanes.
+//! bounding box and the per-particle 60-bit Morton keys ([`galaxy_solvers::morton_key`]) + their
+//! three quantized 20-bit lanes.
 //! It is the GPU port of the prologue of [`galaxy_solvers::LbvhFlat::build`] and is gated
 //! directly against the CPU reference [`galaxy_solvers::reference_morton`].
 //!
@@ -12,13 +13,13 @@
 //!    which writes the bbox. min/max never round and are order-independent, so this is
 //!    bit-exact and deterministic with no float atomics (which WGSL lacks anyway).
 //! 2. **quantize** — one invocation per particle reconstructs the exact CPU bbox
-//!    convention (pad/floor/scale) in f32, then floors + clamps each axis to `[0, 1023]`
-//!    and interleaves the three lanes into a 30-bit code.
+//!    convention (pad/floor/scale) in f32, then floors + clamps each axis to `[0, 2²⁰ − 1]`
+//!    and interleaves the lanes' high and low 10-bit halves into the two 30-bit key words.
 //!
 //! ## Scope (state plainly)
 //! This proves **quantization + the reduction pattern**. It does **not** prove the tree
 //! matches the reference: f32 codes diverge from the f64 reference near cell boundaries
-//! (a straddling particle floors into an adjacent 1024³ cell), so the eventual GPU tree
+//! (a straddling particle floors into an adjacent Morton cell), so the eventual GPU tree
 //! *topology* can differ — the expected analogue of the θ-straddle in [`crate::GpuTree`],
 //! not a bug. The real correctness check is the later θ→0 physics gate on the deferred
 //! `GpuLbvh`. This stage's gates are structural + tolerance + determinism only.
@@ -36,11 +37,12 @@ const WORKGROUP_SIZE: u32 = 256;
 /// Two compute entry points sharing one bind group. `reduce` folds the bounding box in a
 /// single workgroup (grid-stride → shared-memory tree reduce, fixed order → deterministic
 /// and bit-exact, no float atomics). `quantize` reconstructs the **exact** CPU bbox
-/// convention in f32 (`center`, `half = max(0.5·ext, 1e-12)·(1+1e-9)`, `scale = 1024/size`)
-/// and emits each particle's three clamped lanes + interleaved 30-bit code.
+/// convention in f32 (`center`, `half = max(0.5·ext, 1e-12)·(1+1e-9)`, `scale = 2²⁰/size`)
+/// and emits each particle's three clamped 20-bit lanes + its two-word 60-bit key
+/// (`vec2(low, high)`, the little-endian layout of [`galaxy_solvers::morton_key`]'s `u64`).
 ///
 /// The `(1+1e-9)` pad folds to `1.0` in f32 (below the ulp at 1.0); harmless — the top-edge
-/// particle is caught by the `min(1023)` clamp instead of the pad's nudge, a ≤1-lane effect
+/// particle is caught by the `min(2²⁰ − 1)` clamp instead of the pad's nudge, a ≤1-lane effect
 /// the reference-agreement gate tolerates.
 ///
 /// `pub(crate)` so the M4h [`crate::GpuLbvhFused`] can compile the *same* `reduce`/`quantize`
@@ -52,7 +54,7 @@ struct BBox { lo: vec4<f32>, hi: vec4<f32> };
 @group(0) @binding(0) var<storage, read>       positions: array<vec4<f32>>; // xyz = pos
 @group(0) @binding(1) var<storage, read_write> bbox: BBox;
 @group(0) @binding(2) var<storage, read_write> lanes: array<vec4<u32>>;      // xyz = lanes
-@group(0) @binding(3) var<storage, read_write> codes: array<u32>;
+@group(0) @binding(3) var<storage, read_write> codes: array<vec2<u32>>;    // (low, high)
 @group(0) @binding(4) var<uniform>             params: Params;
 
 const WG: u32 = 256u;
@@ -108,11 +110,11 @@ fn expand10(vv: u32) -> u32 {
 fn morton3(x: u32, y: u32, z: u32) -> u32 {
     return expand10(x) | (expand10(y) << 1u) | (expand10(z) << 2u);
 }
-// floor → clamp to [0, 1023], matching (v.floor().max(0.0) as u32).min(1023).
+// floor → clamp to [0, 2^20 - 1], matching (v.floor().max(0.0) as u32).min(2^20 - 1).
 fn quant_lane(v: f32) -> u32 {
     let f = floor(v);
     if (f < 0.0) { return 0u; }
-    if (f > 1023.0) { return 1023u; }
+    if (f > 1048575.0) { return 1048575u; }
     return u32(f);
 }
 
@@ -128,13 +130,15 @@ fn quantize(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ext = max(max(d.x, d.y), d.z);
     let half = max(0.5 * ext, 1e-12) * (1.0 + 1e-9);
     let bmin = center - vec3<f32>(half, half, half);
-    let scale = 1024.0 / (2.0 * half);
+    let scale = 1048576.0 / (2.0 * half);
     let rel = (positions[i].xyz - bmin) * scale;
     let lx = quant_lane(rel.x);
     let ly = quant_lane(rel.y);
     let lz = quant_lane(rel.z);
     lanes[i] = vec4<u32>(lx, ly, lz, 0u);
-    codes[i] = morton3(lx, ly, lz);
+    let key_hi = morton3(lx >> 10u, ly >> 10u, lz >> 10u);
+    let key_lo = morton3(lx & 0x3ffu, ly & 0x3ffu, lz & 0x3ffu);
+    codes[i] = vec2<u32>(key_lo, key_hi);
 }
 "#;
 
@@ -154,9 +158,9 @@ pub struct GpuMorton {
     pub bbox_min: [f32; 3],
     /// Raw bounding-box high corner from the GPU reduction (f32, per axis).
     pub bbox_max: [f32; 3],
-    /// Per-particle quantized lanes `[x, y, z]`, each in `[0, 1024)`.
+    /// Per-particle quantized lanes `[x, y, z]`, each in `[0, 2²⁰)`.
     pub lanes: Vec<[u32; 3]>,
-    /// Per-particle 60-bit Morton keys (G1c).
+    /// Per-particle 60-bit Morton keys ([`galaxy_solvers::morton_key`] of the lanes).
     pub codes: Vec<u64>,
 }
 
@@ -296,7 +300,7 @@ impl GpuMortonBuilder {
         }
         let pos_bytes = (n * std::mem::size_of::<[f32; 4]>()) as u64;
         let lane_bytes = (n * std::mem::size_of::<[u32; 4]>()) as u64;
-        let code_bytes = (n * std::mem::size_of::<u32>()) as u64;
+        let code_bytes = (n * std::mem::size_of::<u64>()) as u64;
 
         let pos = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("gpu-morton-positions"),
@@ -367,7 +371,116 @@ impl GpuMortonBuilder {
     /// Compute the bounding box + Morton codes for `pos` on the GPU. `pos` may be empty
     /// (yields empty `lanes`/`codes` and a degenerate bbox with no dispatch).
     pub fn compute(&mut self, pos: &[DVec3]) -> GpuMorton {
-        let _ = pos;
-        todo!("G1c: 20-bit lanes, two-word keys")
+        let n = pos.len();
+        if n == 0 {
+            return GpuMorton {
+                bbox_min: [0.0; 3],
+                bbox_max: [0.0; 3],
+                lanes: Vec::new(),
+                codes: Vec::new(),
+            };
+        }
+        self.ensure_capacity(n);
+
+        // Narrow positions f64 → f32 (the toolchain-forced precision reduction).
+        let bodies: Vec<[f32; 4]> = pos
+            .iter()
+            .map(|p| [p.x as f32, p.y as f32, p.z as f32, 0.0])
+            .collect();
+        let params = Params {
+            n: n as u32,
+            _pad: [0; 3],
+        };
+
+        let pos_buf = self.pos_buf.as_ref().expect("buffers ensured above");
+        let lanes_buf = self.lanes_buf.as_ref().expect("buffers ensured above");
+        let codes_buf = self.codes_buf.as_ref().expect("buffers ensured above");
+        let lanes_rb = self.lanes_readback.as_ref().expect("buffers ensured above");
+        let codes_rb = self.codes_readback.as_ref().expect("buffers ensured above");
+        let bind_group = self.bind_group.as_ref().expect("bind group ensured above");
+
+        self.queue
+            .write_buffer(pos_buf, 0, bytemuck::cast_slice(&bodies));
+        self.queue
+            .write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
+
+        let lane_bytes = (n * std::mem::size_of::<[u32; 4]>()) as u64;
+        let code_bytes = (n * std::mem::size_of::<u64>()) as u64;
+
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("gpu-morton-reduce-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.reduce_pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1); // single-workgroup reduction
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("gpu-morton-quantize-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.quantize_pipeline);
+            pass.set_bind_group(0, bind_group, &[]);
+            pass.dispatch_workgroups((n as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&self.bbox_buf, 0, &self.bbox_readback, 0, BBOX_BYTES);
+        enc.copy_buffer_to_buffer(lanes_buf, 0, lanes_rb, 0, lane_bytes);
+        enc.copy_buffer_to_buffer(codes_buf, 0, codes_rb, 0, code_bytes);
+        self.queue.submit([enc.finish()]);
+
+        // Map all three readbacks, wait once, read. A map failure here is a genuine GPU
+        // loss (new() already validated the device), so — like the CPU solvers' asserts
+        // on infallible paths — it panics rather than silently corrupting state.
+        let bbox_slice = self.bbox_readback.slice(..BBOX_BYTES);
+        let lanes_slice = lanes_rb.slice(..lane_bytes);
+        let codes_slice = codes_rb.slice(..code_bytes);
+        let (tx, rx) = std::sync::mpsc::channel();
+        for slice in [&bbox_slice, &lanes_slice, &codes_slice] {
+            let tx = tx.clone();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        }
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("gpu poll failed");
+        for _ in 0..3 {
+            rx.recv()
+                .expect("map channel closed")
+                .expect("gpu buffer map failed");
+        }
+
+        let bbox_data = bbox_slice.get_mapped_range();
+        let bbox_f: &[f32] = bytemuck::cast_slice(&bbox_data);
+        let bbox_min = [bbox_f[0], bbox_f[1], bbox_f[2]];
+        let bbox_max = [bbox_f[4], bbox_f[5], bbox_f[6]];
+
+        let lanes_data = lanes_slice.get_mapped_range();
+        let lanes_u: &[u32] = bytemuck::cast_slice(&lanes_data);
+        let lanes: Vec<[u32; 3]> = (0..n)
+            .map(|i| [lanes_u[i * 4], lanes_u[i * 4 + 1], lanes_u[i * 4 + 2]])
+            .collect();
+
+        let codes_data = codes_slice.get_mapped_range();
+        let codes: Vec<u64> = bytemuck::pod_collect_to_vec(&codes_data[..]);
+
+        drop(bbox_data);
+        drop(lanes_data);
+        drop(codes_data);
+        self.bbox_readback.unmap();
+        lanes_rb.unmap();
+        codes_rb.unmap();
+
+        GpuMorton {
+            bbox_min,
+            bbox_max,
+            lanes,
+            codes,
+        }
     }
 }

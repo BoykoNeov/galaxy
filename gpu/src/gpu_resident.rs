@@ -1448,18 +1448,70 @@ impl GpuResidentLeapfrog {
     /// Turn polite ("give way") stepping on (`Some`) or off (`None`, full-speed batching, the
     /// default) for subsequent [`step_many`](Self::step_many) calls. See [`PoliteConfig`].
     pub fn set_polite(&mut self, cfg: Option<PoliteConfig>) {
-        let _ = cfg;
-        todo!("polite mode")
+        self.polite = cfg;
+        self.polite_chunk = 1;
     }
 
     /// Polite-mode accounting since the last [`reset_polite_stats`](Self::reset_polite_stats).
     pub fn polite_stats(&self) -> PoliteStats {
-        todo!("polite stats")
+        self.polite_stats
     }
 
     /// Zero the polite-mode accounting.
     pub fn reset_polite_stats(&mut self) {
-        todo!("polite stats reset")
+        self.polite_stats = PoliteStats::default();
+    }
+
+    /// Polite `step_many` body: one chunk in flight at a time — encode, submit, **wait for the
+    /// GPU to finish it**, pause, repeat. The wait is what makes it polite: without it the chunks
+    /// would queue back to back and the GPU would never idle. Chunk size is `fixed_chunk`, or
+    /// adapts so a chunk's measured busy time approaches `busy_budget` (starting from 1 step, so
+    /// the first measurement can only under-, never over-shoot).
+    fn step_many_polite(&mut self, dt: f64, steps: u64, cfg: PoliteConfig) {
+        let mut remaining = steps;
+        while remaining > 0 {
+            let want = cfg
+                .fixed_chunk
+                .unwrap_or(self.polite_chunk)
+                .clamp(1, Self::MAX_BATCH);
+            let chunk = remaining.min(want);
+            let mut enc =
+                self.core
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("resident-polite-encoder"),
+                    });
+            for _ in 0..chunk {
+                self.encode_one_step(&mut enc);
+            }
+            let t0 = std::time::Instant::now();
+            self.core.queue.submit([enc.finish()]);
+            self.core
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("gpu poll failed");
+            let busy = t0.elapsed();
+            self.submits += 1;
+            self.time += chunk as f64 * dt;
+            remaining -= chunk;
+
+            let st = &mut self.polite_stats;
+            st.steps += chunk;
+            st.chunks += 1;
+            st.busy += busy;
+            st.max_chunk_busy = st.max_chunk_busy.max(busy);
+            if cfg.fixed_chunk.is_none() {
+                let per_step = busy.as_secs_f64() / chunk as f64;
+                if per_step > 0.0 {
+                    let next = (cfg.busy_budget.as_secs_f64() / per_step).floor() as u64;
+                    self.polite_chunk = next.clamp(1, Self::MAX_BATCH);
+                }
+            }
+
+            let p0 = std::time::Instant::now();
+            std::thread::sleep(cfg.pause);
+            self.polite_stats.paused += p0.elapsed();
+        }
     }
 
     /// Bring up a resident stepper in **gas mode** (GPU-SPH G5): the shared LBVH gravity
@@ -1926,6 +1978,8 @@ impl GpuResidentLeapfrog {
     /// bounded under the OS GPU watchdog. `dt` is constant across the run, so the per-step uniform
     /// is written **once**; the trajectory is identical to `steps` individual [`step`](Self::step)s
     /// (only the submit grouping changes — see [`encode_one_step`](Self::encode_one_step)).
+    /// With [`set_polite`](Self::set_polite) on, it instead runs small paced chunks, one in flight
+    /// at a time (same trajectory, fewer steps per submit, GPU left idle between chunks).
     pub fn step_many(&mut self, dt: f64, steps: u64) {
         if self.n == 0 {
             self.time += steps as f64 * dt;
@@ -1935,6 +1989,10 @@ impl GpuResidentLeapfrog {
             return;
         }
         self.write_step_params(dt);
+        if let Some(cfg) = self.polite {
+            self.step_many_polite(dt, steps, cfg);
+            return;
+        }
         let mut remaining = steps;
         while remaining > 0 {
             let chunk = remaining.min(Self::MAX_BATCH);

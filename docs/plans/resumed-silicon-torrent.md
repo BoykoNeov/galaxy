@@ -78,3 +78,41 @@ Steps, each gated on the one before:
 
 Every step follows the repo's TDD rule: red tests against the CPU path as the oracle,
 committed separately, then the implementation.
+
+### G0 results (2026-12-02) — measured on the S3c bulge+gas run's own snapshots
+
+Instrument: a throwaway probe (not in the repo) loading S3c snapshots t = 0, 24, 48
+(137,612 particles; gas 8,000 → 2,865 → 2,111 as stars form). CPU numbers are best-of-3 on
+16 threads at below-normal priority; GPU numbers are the resident stepper's busy time per
+step (submit → completion), in the new polite mode.
+
+| per step at 137k        | t=0    | t=24   | t=48   |
+|-------------------------|--------|--------|--------|
+| CPU gravity (BH, all N) | 535 ms | 548 ms | 557 ms |
+| CPU gas (density+forces)| 153 ms | 21 ms  | 14 ms  |
+| CPU whole adaptive step | 731 ms | 596 ms | 557 ms |
+| GPU gas+gravity step    | 644 ms | 630 ms | 610 ms |
+| GPU gravity-only step   |   —    | 535 ms |   —    |
+| steps per planned 0.02  | 3.4    | 19.4   | 15.1   |
+| per-particle-rung saving| 3.1×   | 13.2×  | 10.2×  |
+
+What it says:
+1. **Gravity is the whole cost.** 92–100 % of a CPU step after the gas thins out. Gas,
+   CFL and star-formation fields together are a few percent.
+2. **The GPU is not faster at all on this galaxy**: GPU gravity 535 ms/step = CPU
+   548 ms. The M4l bench measured ~0.1–0.4 ms/step on a *uniform* cluster up to 1M, so
+   this is ~1000× off — a pathology of our GPU tree on a concentrated galaxy (cusp +
+   bulge + halo out to large radius), not a hardware limit. Leading suspect, untested:
+   the Morton-code grid spans the far halo, so the dense centre collapses into shared codes
+   and a degenerate, deep tree. **G1 must find this first; it is the biggest lever.**
+3. **The global step is the second lever.** Every tiny step (forced by a handful of gas
+   particles) recomputes gravity for all 137k particles. With per-particle rungs, 10–13×
+   fewer particle updates per planned step mid-run (only 3× at t=0).
+4. **Polite mode cannot help while one step is 0.6 s.** A step is one GPU submit;
+   the chunk size bottoms out at 1 step and the longest single submit was 1.0–1.2 s, so
+   video still freezes for that long. Polite only works once a step is milliseconds
+   (fixing (2) fixes this too), or by splitting a step into several submits.
+
+Polite mode itself (`PoliteConfig` on `GpuResidentLeapfrog`): opt-in, bit-identical
+trajectory (gate 11), one small submit in flight, wait, 2 ms pause, chunks sized to
+~4 ms of GPU work. Not yet wired into the xtask run commands.

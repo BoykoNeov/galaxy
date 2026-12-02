@@ -950,8 +950,9 @@ late-time positions — N-body is chaotic).
       galaxy 523 → 283 (G1a) → **23 ms**; CPU Barnes–Hut gravity on 16 threads is 548 ms. A
       uniform ball of the same N: 251 → 12.7 → 17.8 ms (the 60-bit keys cost twice the sort
       passes and 96 vs 64 level dispatches — fixed overhead, the next refinement). A whole GPU
-      gas + gravity step on the mid-run snapshot is 126 ms (CPU ~615 ms, 4.8×): GPU gas,
-      105 ms of it, is now the bottleneck (plan G2).
+      gas + gravity step on the same t = 24 snapshot is 103.5 ms (CPU ~600 ms, 5.8×): GPU gas,
+      84 ms of it, is now the bottleneck (plan G2). ⚠ Unpolite `step_many` submits up to 64
+      steps, ~6.6 s of GPU work at this N — over the ~2 s Windows driver-reset limit.
   - **Remaining M4+:** the still-untouched **PM / TreePM / gas (SPH) / cosmology** (Friedmann
     Background + periodic solver + IC pipeline). M4i/M4j/M4k keep the *leapfrog + LBVH* path
     resident and throughput-tuned; extending residency to those solvers/integrators is future work.

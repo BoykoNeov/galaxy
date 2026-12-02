@@ -189,23 +189,26 @@ Commits: G1a parallel build (`4fa6196`), G1b honest bench (`caa644b`), G1c 60-bi
 | CPU Barnes–Hut gravity, 16 threads (G0)                | 548 ms            | —            |
 
 GPU gravity on the galaxy is now ~24× the CPU. **But the real run also pays for gas every
-step.** The G0 probe re-run on the same mid-run snapshot (`snapshot_00000024`, t = 19.2, 3,237
-gas), timed to completion in polite mode:
+step.** The G0 probe re-run on G0's own t = 24 snapshot (`snapshot_00000030`, 2,865 gas),
+timed to completion in polite mode:
 
-| per step, mid-run snapshot | CPU (16 threads) | GPU after G1 |
-|----------------------------|------------------|--------------|
-| gravity                    | 587 ms           | 20.6 ms      |
-| gas (density + forces)     | 28.5 ms          | 105.5 ms     |
-| whole gas + gravity step   | ~615 ms          | **126 ms** (4.8× the CPU) |
+| per step, t = 24 snapshot  | CPU (16 threads) | GPU in G0 | GPU after G1 |
+|----------------------------|------------------|-----------|--------------|
+| gravity                    | 575 ms           | 535 ms    | 19.5 ms      |
+| gas (density + forces)     | 23 ms            | ~95 ms    | 84 ms        |
+| whole gas + gravity step   | ~600 ms          | 630 ms    | **103.5 ms** (5.8× the CPU) |
 
-The GPU gas is now 84 % of a GPU step and ~4× *slower* than the CPU's gas on 3k particles —
-G2 is the next lever, not more gravity work. Still open:
-- **Full-speed `step_many` is not watchdog-safe at this N** (G1b): 64 steps × 23 ms ≈ 1.5 s
-  in one submit, near the ~2 s TDR (and over it for heavier states). The xtask GPU gas
-  commands use it (`xtask/src/simulate.rs`). Polite mode sizes chunks from measured time and
+(GPU gas = whole step − gravity-only step; G1 did not touch the gas kernels.) The GPU gas is
+now 81 % of a GPU step and ~3.5× *slower* than the CPU's gas on 2.9k particles — G2 is the
+next lever, not more gravity work. Still open:
+- **Full-speed `step_many` is NOT watchdog-safe for GPU gas runs at this N** (G1b): it
+  submits up to 64 steps at once (`MAX_BATCH`), and a gas + gravity step is ~104 ms, so one
+  submit can hold ~6.6 s of GPU work — over Windows' ~2 s driver-reset (TDR) limit. The
+  xtask GPU gas commands call it without polite mode (`xtask/src/simulate.rs`, the
+  `step_many(plan.dt, plan.n_steps)` loops). Polite mode sizes chunks from measured time and
   is safe; the fix for full speed (time-capped batches) changes the M4k submit-count gate, so
   it is a user decision.
 - **Fixed per-step overhead** ~12–17 ms even on small/uniform inputs: 24 sort dispatches plus
   2 × 96 level dispatches, each its own compute pass. Candidates: skip all-zero high digits,
   bound the level loop by the actual max δ, fewer passes.
-- **Gas** (G2) — 105 ms/step of GPU SPH (above), the largest GPU cost by far.
+- **Gas** (G2) — 84 ms/step of GPU SPH (above), the largest GPU cost by far.

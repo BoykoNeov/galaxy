@@ -1332,14 +1332,13 @@ impl GpuResidentLeapfrog {
     /// the K=10⁴ drift gate from 10⁴ submits to ~157 (a 64× overhead drop); returns diminish past
     /// that, so it stays conservative.
     ///
-    /// **Fixed, not per-N (M4l).** M4i flagged that a *fixed* cap is N-blind — per-step GPU cost
-    /// rises with N, so in principle a large-N sim could approach the watchdog at a cap safe for the
-    /// small-N gates. The `bench_step_cost` timing bench measured this (RTX 5090 / Vulkan): the
-    /// resident step is **overhead-bound** (its ~10 serial LBVH dispatches dominate, not N-scaling
-    /// compute), so a full 64-step submit stays ≥10× under the watchdog budget through 1M particles.
-    /// Fixed 64 is therefore measured-safe to ≥1M; per-N adaptive sizing is deferred until a real
-    /// 10⁷–10⁸ crossover measurement, where the *measured* crossover — not an `n·log n` guess — sets
-    /// the knee.
+    /// **Fixed, not per-N — and NOT watchdog-safe at large N (corrected G1b, 2026-12-02).** M4l
+    /// concluded a fixed 64 was safe to ≥1M particles, but its bench timed *submission*, not GPU
+    /// execution. Timed honestly (after the G1a parallel build), a 64-step submit exceeds a 0.5 s
+    /// budget above ~100k particles on a diffuse cluster (≈ 0.6 s at 131k, 5.6 s at 1M) and far
+    /// sooner on a concentrated one (≈ 2.6 s at 65k) — past the ~2 s TDR. Until full-speed batching
+    /// is time-capped, long large-N runs should use [`set_polite`](Self::set_polite), whose
+    /// chunks are sized from measured GPU time.
     pub const MAX_BATCH: u64 = 64;
 
     /// Bring up the resident compute device + every pipeline (the shared [`FusedCore`] build/

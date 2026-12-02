@@ -917,6 +917,15 @@ late-time positions — N-body is chaotic).
     diffuse cluster; a concentrated distribution stresses traversal more, but the ≥10× headroom
     absorbs a 3–5× worse case. Deliverable is the ignored bench itself (the evidence), not new
     always-on gates — the existing M4k submit gate is unchanged.
+    - **Correction (G1b, 2026-12-02): the M4l measurement was wrong.** The bench timed `step_many`
+      without waiting for the GPU, i.e. how fast work is *queued*. Timed to completion, a resident
+      step at 137k particles cost 251 ms (uniform) / 523 ms (galaxy) before G1a, and the M4d/M4e/
+      M4f single-invocation build stages were ~250 ms of that. After the G1a parallel build a
+      64-step submit still exceeds the 0.5 s budget above ~100k particles (diffuse) and ~16k
+      (cusp + far outlier), so **fixed `MAX_BATCH = 64` is not watchdog-safe at production N**;
+      polite stepping (time-sized chunks) is the safe path until full-speed batching is
+      time-capped. `bench_step_cost` now waits for completion and adds a concentrated IC.
+      Plan: `docs/plans/resumed-silicon-torrent.md` (G1).
   - **Remaining M4+:** the still-untouched **PM / TreePM / gas (SPH) / cosmology** (Friedmann
     Background + periodic solver + IC pipeline). M4i/M4j/M4k keep the *leapfrog + LBVH* path
     resident and throughput-tuned; extending residency to those solvers/integrators is future work.

@@ -548,61 +548,69 @@ fn polite_fixed_chunk_submits_and_stats() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Timing bench (M4l): does a *fixed* MAX_BATCH stay under the GPU watchdog as N grows?
+// Timing bench (M4l, corrected in G1b): per-step cost across N, and what a full MAX_BATCH costs.
 // ---------------------------------------------------------------------------------------------
 
-/// Measures per-step resident-KDK wall-clock across a sweep of particle counts and reports whether
-/// a full [`MAX_BATCH`](GpuResidentLeapfrog::MAX_BATCH)-step submit stays under a watchdog-safe
-/// budget (a conservative fraction of the ~2 s Windows TDR / Vulkan device-loss timeout). This is
-/// the measurement that settled the M4i "N-blind cap" concern: whether per-step cost rises with N
-/// fast enough that a *fixed* 64-step batch could ever race the watchdog.
+/// A concentrated "galaxy-like" IC: a Hernquist cusp (scale 0.5, truncated at r ≈ 19) plus ONE far
+/// outlier at r ≈ 440 that stretches the Morton box ~20× — the S3c-snapshot shape that makes most
+/// particles share a 30-bit Morton code (plan `resumed-silicon-torrent.md`, G1 diagnosis).
+fn concentrated(seed: u64, n: usize) -> State {
+    let mut state = seed | 1;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 11) as f64) / ((1u64 << 53) as f64)
+    };
+    let mut pos = Vec::with_capacity(n);
+    for _ in 0..n - 1 {
+        let s = (next() * 0.95).sqrt();
+        let r = 0.5 * s / (1.0 - s);
+        let ct = 2.0 * next() - 1.0;
+        let st = (1.0 - ct * ct).sqrt();
+        let ph = std::f64::consts::TAU * next();
+        pos.push(DVec3::new(r * st * ph.cos(), r * st * ph.sin(), r * ct));
+    }
+    pos.push(DVec3::new(440.0, -12.0, 3.0));
+    State::from_phase_space(pos, vec![DVec3::ZERO; n], vec![1.0 / n as f64; n])
+}
+
+/// Measures per-step resident-KDK GPU time across a sweep of particle counts, for a diffuse
+/// [`cluster`] and a [`concentrated`] (cusp + far outlier) IC, and reports what a full
+/// [`MAX_BATCH`](GpuResidentLeapfrog::MAX_BATCH)-step submit would cost against a watchdog-safe
+/// budget (a conservative fraction of the ~2 s Windows TDR / Vulkan device-loss timeout).
 ///
-/// **Result (RTX 5090 / Vulkan, this box).** The resident step is **overhead-bound** — its ~10
-/// serial LBVH dispatches dominate, not N-scaling compute — so per-step cost stays essentially flat
-/// (~0.1–0.4 ms, noise-dominated with no monotone N-trend) while N grows 2048× (512→1 048 576). A
-/// full 64-step submit is ≤ ~25 ms even at 1M particles, ≥20× under the 500 ms budget. So fixed
-/// `MAX_BATCH = 64` is measured-safe to ≥1M and per-N adaptive sizing is unnecessary in the
-/// practical regime; it is deferred until a real 10⁷–10⁸ crossover measurement can set the knee
-/// from data rather than an `n·log n` guess.
+/// **Honest timing (G1b).** `step_many` only *queues* work, so the timed region ends with a
+/// `snapshot()` (which waits for the GPU), and a snapshot-only time is subtracted. The M4l
+/// version of this bench omitted the wait and so measured submission, not execution — its
+/// "~0.1–0.4 ms/step, flat to 1M" and "MAX_BATCH = 64 safe to ≥1M" were wrong (measured honestly
+/// at 137k: 251 ms/step before G1a). To stay clear of the watchdog itself, each size times a
+/// *small* batch (sized to ~200 ms from a one-step probe), never a full `MAX_BATCH`, and a
+/// distribution's sweep stops once a step exceeds 250 ms.
 ///
-/// **Caveat.** The IC here is a diffuse [`cluster`]; a more concentrated distribution stresses
-/// traversal more (deeper tree, more work per body), but with ≥10× headroom to 1M even a 3–5×
-/// worse distribution stays safe.
-///
-/// Ignored (timing, machine-dependent). Run with
+/// Ignored (timing, machine-dependent; the GPU is busy for its duration — video may stutter).
+/// Run with
 /// `cargo test -p galaxy-gpu --release --test gpu_resident -- --ignored --nocapture bench_step_cost`.
-/// Note: on this box the run may print a wgpu "timed out … last successful submission" panic on
-/// **device teardown** (the documented full-suite GPU flake) *after* all rows and the summary —
-/// the measured data above the panic is valid.
 #[test]
 #[ignore = "timing benchmark; run explicitly with --release --ignored --nocapture"]
 fn bench_step_cost() {
     use std::time::Instant;
 
-    // Watchdog budget per submit: a conservative fraction of the ~2 s TDR so a full batch never
-    // races the timeout even with driver/OS jitter and larger-than-measured N.
     const TDR_SECS: f64 = 2.0;
     const SAFETY: f64 = 4.0; // 4× margin ⇒ ~0.5 s target per submit
+    const STOP_SECS: f64 = 0.25; // a single step this slow ends the sweep for that IC
     let budget_secs = TDR_SECS / SAFETY;
 
-    // One device for the whole sweep (ascending N only grows the resident buffers): creating a
-    // fresh adapter/device per N provokes the known full-suite GPU flake (a submission timeout
-    // after ~half a dozen device creations), and reusing one device measures steady state cleanly.
     let mut res = resident();
-    // Per-step wall-clock: best-of-3 to damp scheduler/driver noise, after one warmup submit
-    // (pipeline/shader warmup, first-touch allocation) so the timing reflects steady state.
-    let per_step_secs = |res: &mut GpuResidentLeapfrog, n: usize| -> f64 {
-        let s0 = cluster(0xB0A7, n);
-        res.upload(&s0);
-        const K: u64 = 32;
-        res.step_many(DT, K); // warmup
-        let mut best = f64::INFINITY;
-        for _ in 0..3 {
-            let t = Instant::now();
-            res.step_many(DT, K);
-            best = best.min(t.elapsed().as_secs_f64() / K as f64);
-        }
-        best
+    // Wall time of `f` followed by a completion wait, minus a bare wait (snapshot readback).
+    let timed = |res: &mut GpuResidentLeapfrog, f: &dyn Fn(&mut GpuResidentLeapfrog)| -> f64 {
+        let t = Instant::now();
+        let _ = res.snapshot();
+        let wait = t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        f(res);
+        let _ = res.snapshot();
+        (t.elapsed().as_secs_f64() - wait).max(0.0)
     };
 
     println!(
@@ -610,30 +618,34 @@ fn bench_step_cost() {
          MAX_BATCH = {}",
         GpuResidentLeapfrog::MAX_BATCH
     );
-    let mut safe_ceiling = 0usize;
-    for &n in &[
-        512usize, 1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288,
-        1_048_576,
-    ] {
-        let t = per_step_secs(&mut res, n);
-        let full_batch = GpuResidentLeapfrog::MAX_BATCH as f64 * t;
-        let fits = full_batch <= budget_secs;
-        if fits {
-            safe_ceiling = n;
+    let ics: [(&str, fn(u64, usize) -> State); 2] = [
+        ("diffuse cluster", cluster),
+        ("cusp + far outlier", concentrated),
+    ];
+    for (name, ic) in ics {
+        println!("--- {name}");
+        for &n in &[
+            4_096usize, 16_384, 65_536, 131_072, 262_144, 524_288, 1_048_576,
+        ] {
+            res.upload(&ic(0xB0A7, n));
+            let _ = timed(&mut res, &|r| r.step(DT)); // warmup (pipelines, first-touch)
+            let probe = timed(&mut res, &|r| r.step(DT));
+            let k = ((0.2 / probe.max(1e-6)) as u64).clamp(1, 16);
+            let mut best = f64::INFINITY;
+            for _ in 0..3 {
+                best = best.min(timed(&mut res, &|r| r.step_many(DT, k)) / k as f64);
+            }
+            let full = GpuResidentLeapfrog::MAX_BATCH as f64 * best;
+            println!(
+                "N={n:>8}  per-step {:9.3} ms   full MAX_BATCH submit {:9.1} ms   {}",
+                best * 1e3,
+                full * 1e3,
+                if full <= budget_secs { "OK" } else { "OVER" },
+            );
+            if best > STOP_SECS {
+                println!("  (stopping this IC: one step exceeds {STOP_SECS} s)");
+                break;
+            }
         }
-        println!(
-            "N={n:>8}  per-step {:8.4} ms   full MAX_BATCH submit {:8.3} ms   {}",
-            t * 1e3,
-            full_batch * 1e3,
-            if fits { "OK " } else { "OVER" },
-        );
     }
-    println!(
-        "fixed MAX_BATCH = {} is watchdog-safe up to N ≈ {safe_ceiling} on this device",
-        GpuResidentLeapfrog::MAX_BATCH
-    );
-
-    // Drain the queue to completion before the device drops, so teardown doesn't wait on (and time
-    // out over) the last batched submit — a `snapshot` polls the device idle.
-    let _ = res.snapshot();
 }

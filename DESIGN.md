@@ -949,7 +949,9 @@ late-time positions — N-body is chaotic).
     - **Measured (RTX 5090, resident step timed to completion, 137,612 particles, S3c t = 24):**
       galaxy 523 → 283 (G1a) → **23 ms**; CPU Barnes–Hut gravity on 16 threads is 548 ms. A
       uniform ball of the same N: 251 → 12.7 → 17.8 ms (the 60-bit keys cost twice the sort
-      passes and 96 vs 64 level dispatches — fixed overhead, the next refinement).
+      passes and 96 vs 64 level dispatches — fixed overhead, the next refinement). A whole GPU
+      gas + gravity step on the mid-run snapshot is 126 ms (CPU ~615 ms, 4.8×): GPU gas,
+      105 ms of it, is now the bottleneck (plan G2).
   - **Remaining M4+:** the still-untouched **PM / TreePM / gas (SPH) / cosmology** (Friedmann
     Background + periodic solver + IC pipeline). M4i/M4j/M4k keep the *leapfrog + LBVH* path
     resident and throughput-tuned; extending residency to those solvers/integrators is future work.

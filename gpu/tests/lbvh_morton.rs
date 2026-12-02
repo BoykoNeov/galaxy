@@ -148,14 +148,13 @@ fn gpu_lanes_large_coordinate_divergence_is_characterized() {
             max_gap = max_gap.max((g[a] as i64 - r[a] as i64).abs());
         }
     }
-    // Characterization: at |x|≈1e6 with span≈6, an f32 ulp (~0.12) dwarfs a cell
-    // (~6/2²⁰ world units), so `p − bmin` cancellation coarsens the quantization and
-    // lanes diverge from the f64 reference by several cells — the analogue of the
-    // direct-sum "|x|≈5000 degrades to ~5e-3" honesty (observed max gap ~6 here; at
-    // |x|≈1e5 it is still only ~1 — the divergence is coordinate-driven). We assert only
-    // the structural bound (lanes in range) and *log* the gap: pinning `max_gap > 1`
-    // would perversely fail on a more accurate device, and pinning it small is the ±1
-    // claim we already deny in this regime.
+    // Characterization: at |x|≈1e6 with span≈6, an f32 ulp (~0.06) dwarfs a cell (~6/2²⁰
+    // world units), so `p − bmin` cancellation coarsens the quantization and lanes diverge
+    // from the f64 reference by thousands of cells (observed max gap ~5700 with 20-bit lanes;
+    // ~6 with the old 10-bit lanes) — the analogue of the direct-sum "|x|≈5000 degrades to
+    // ~5e-3" honesty. We assert only the structural bound (lanes in range) and *log* the gap:
+    // pinning it large would perversely fail on a more accurate device, and pinning it small
+    // is the ±1 claim we already deny in this regime.
     eprintln!("large-coordinate max lane gap vs f64 reference: {max_gap}");
 }
 

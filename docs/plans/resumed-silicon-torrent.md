@@ -188,7 +188,18 @@ Commits: G1a parallel build (`4fa6196`), G1b honest bench (`caa644b`), G1c 60-bi
 | G1c: + 60-bit keys (galaxy: 0.04 % shared, was 95 %)   | **23 ms**         | 17.8 ms      |
 | CPU Barnes–Hut gravity, 16 threads (G0)                | 548 ms            | —            |
 
-GPU gravity on the galaxy is now ~24× the CPU. Still open:
+GPU gravity on the galaxy is now ~24× the CPU. **But the real run also pays for gas every
+step.** The G0 probe re-run on the same mid-run snapshot (`snapshot_00000024`, t = 19.2, 3,237
+gas), timed to completion in polite mode:
+
+| per step, mid-run snapshot | CPU (16 threads) | GPU after G1 |
+|----------------------------|------------------|--------------|
+| gravity                    | 587 ms           | 20.6 ms      |
+| gas (density + forces)     | 28.5 ms          | 105.5 ms     |
+| whole gas + gravity step   | ~615 ms          | **126 ms** (4.8× the CPU) |
+
+The GPU gas is now 84 % of a GPU step and ~4× *slower* than the CPU's gas on 3k particles —
+G2 is the next lever, not more gravity work. Still open:
 - **Full-speed `step_many` is not watchdog-safe at this N** (G1b): 64 steps × 23 ms ≈ 1.5 s
   in one submit, near the ~2 s TDR (and over it for heavier states). The xtask GPU gas
   commands use it (`xtask/src/simulate.rs`). Polite mode sizes chunks from measured time and
@@ -197,4 +208,4 @@ GPU gravity on the galaxy is now ~24× the CPU. Still open:
 - **Fixed per-step overhead** ~12–17 ms even on small/uniform inputs: 24 sort dispatches plus
   2 × 96 level dispatches, each its own compute pass. Candidates: skip all-zero high digits,
   bound the level loop by the actual max δ, fewer passes.
-- **Gas** (G2) — ~95 ms/step of GPU SPH at t = 24 in G0, now the largest GPU cost by far.
+- **Gas** (G2) — 105 ms/step of GPU SPH (above), the largest GPU cost by far.

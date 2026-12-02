@@ -1267,6 +1267,60 @@ pub struct GpuResidentLeapfrog {
     // Count of `queue.submit`s issued over this stepper's life (prime + steps + snapshots). The
     // batching gate reads this as a before/after delta to prove `step_many` coalesces submits.
     submits: u64,
+    // Polite ("give way") mode: `None` = full-speed batching (the default). See [`PoliteConfig`].
+    polite: Option<PoliteConfig>,
+    // Current time-adapted chunk size (steps per submit) for polite mode without `fixed_chunk`.
+    polite_chunk: u64,
+    polite_stats: PoliteStats,
+}
+
+/// Polite ("give way") stepping for [`GpuResidentLeapfrog::step_many`] — for long runs on a
+/// machine someone is also using (video, desktop).
+///
+/// **Why it exists.** Windows gives no supported per-process GPU priority that wgpu exposes, and
+/// `start /belownormal` only lowers the CPU side. Full-speed `step_many` queues every
+/// `MAX_BATCH`-step submit back to back, so the GPU never goes idle and the compositor / browser
+/// video waits behind it (visible stutter). Polite mode keeps **one small submit in flight**:
+/// submit a chunk, wait for it to finish, sleep [`pause`](Self::pause), repeat — leaving regular
+/// gaps other programs' GPU work can use. Only submit grouping and timing change, never the
+/// arithmetic, so the trajectory is bit-identical to full-speed stepping.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PoliteConfig {
+    /// Target GPU-busy time per submit. The chunk size adapts toward it from the measured time
+    /// of the previous chunk (≥1 step, ≤ [`GpuResidentLeapfrog::MAX_BATCH`]).
+    pub busy_budget: std::time::Duration,
+    /// Host sleep after each chunk completes, before the next submit — the gap others get.
+    pub pause: std::time::Duration,
+    /// Use this fixed steps-per-submit instead of the time-adapted size (deterministic; tests).
+    pub fixed_chunk: Option<u64>,
+}
+
+impl Default for PoliteConfig {
+    /// 4 ms busy chunks (well under one 60 Hz frame) with 2 ms gaps.
+    fn default() -> Self {
+        PoliteConfig {
+            busy_budget: std::time::Duration::from_millis(4),
+            pause: std::time::Duration::from_millis(2),
+            fixed_chunk: None,
+        }
+    }
+}
+
+/// What polite stepping did, accumulated since the last
+/// [`reset_polite_stats`](GpuResidentLeapfrog::reset_polite_stats).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PoliteStats {
+    /// Steps advanced in polite mode.
+    pub steps: u64,
+    /// Submits (chunks) issued in polite mode.
+    pub chunks: u64,
+    /// Sum over chunks of submit → GPU-completion wall time. Excludes the pauses, so
+    /// `busy / steps` is the per-step GPU cost comparable to full-speed timing.
+    pub busy: std::time::Duration,
+    /// Sum of the pauses slept.
+    pub paused: std::time::Duration,
+    /// Largest single chunk's busy time (what a frame could have to wait behind).
+    pub max_chunk_busy: std::time::Duration,
 }
 
 impl GpuResidentLeapfrog {
@@ -1385,7 +1439,27 @@ impl GpuResidentLeapfrog {
             time: 0.0,
             mass: Vec::new(),
             submits: 0,
+            polite: None,
+            polite_chunk: 1,
+            polite_stats: PoliteStats::default(),
         })
+    }
+
+    /// Turn polite ("give way") stepping on (`Some`) or off (`None`, full-speed batching, the
+    /// default) for subsequent [`step_many`](Self::step_many) calls. See [`PoliteConfig`].
+    pub fn set_polite(&mut self, cfg: Option<PoliteConfig>) {
+        let _ = cfg;
+        todo!("polite mode")
+    }
+
+    /// Polite-mode accounting since the last [`reset_polite_stats`](Self::reset_polite_stats).
+    pub fn polite_stats(&self) -> PoliteStats {
+        todo!("polite stats")
+    }
+
+    /// Zero the polite-mode accounting.
+    pub fn reset_polite_stats(&mut self) {
+        todo!("polite stats reset")
     }
 
     /// Bring up a resident stepper in **gas mode** (GPU-SPH G5): the shared LBVH gravity

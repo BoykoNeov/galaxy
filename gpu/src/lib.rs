@@ -68,7 +68,7 @@ pub mod sph_hydro;
 pub use gpu_direct_sum::GpuDirectSum;
 pub use gpu_lbvh::GpuLbvh;
 pub use gpu_lbvh_fused::GpuLbvhFused;
-pub use gpu_resident::GpuResidentLeapfrog;
+pub use gpu_resident::{GpuResidentLeapfrog, PoliteConfig, PoliteStats};
 pub use gpu_tree::GpuTree;
 pub use lbvh_flatten::{GpuLbvhFlat, GpuLbvhFlattener};
 pub use lbvh_morton::{GpuMorton, GpuMortonBuilder};

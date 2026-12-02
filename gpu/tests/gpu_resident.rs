@@ -21,7 +21,7 @@
 //! and the tests fail loudly (they are not silently skipped).
 
 use galaxy_core::{DVec3, ForceSolver, Integrator, LeapfrogKdk, State, StaticBackground};
-use galaxy_gpu::{GpuLbvhFused, GpuResidentLeapfrog};
+use galaxy_gpu::{GpuLbvhFused, GpuResidentLeapfrog, PoliteConfig};
 
 const G: f64 = 1.0;
 const EPS: f64 = 0.05;
@@ -449,6 +449,101 @@ fn step_many_coalesces_into_bounded_submits() {
         want,
         "expected ⌈{k}/{}⌉ = {want} submits, got {got}",
         GpuResidentLeapfrog::MAX_BATCH
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gate 11 — polite ("give way") mode: same trajectory, small one-at-a-time submits.
+// ---------------------------------------------------------------------------------------------
+
+/// Polite mode only regroups and paces submits (one small chunk in flight, wait, pause), so the
+/// snapshot must be **bit-identical** to full-speed `step_many` on the same input — for both the
+/// fixed-chunk and the time-adapted chunking. K = 37 is deliberately not a multiple of the fixed
+/// chunk, so the short tail chunk is exercised too.
+#[test]
+fn polite_step_many_is_bit_identical_to_full_speed() {
+    const N: usize = 256;
+    const K: u64 = 37;
+    let s0 = cluster(29, N);
+
+    let mut fast = resident();
+    fast.upload(&s0);
+    fast.step_many(DT, K);
+    let want = fast.snapshot();
+
+    for cfg in [
+        PoliteConfig {
+            fixed_chunk: Some(5),
+            pause: std::time::Duration::from_micros(200),
+            ..PoliteConfig::default()
+        },
+        PoliteConfig::default(),
+    ] {
+        let mut polite = resident();
+        polite.set_polite(Some(cfg));
+        polite.upload(&s0);
+        polite.step_many(DT, K);
+        let got = polite.snapshot();
+        assert_eq!(got.pos, want.pos, "polite {cfg:?} changed positions");
+        assert_eq!(got.vel, want.vel, "polite {cfg:?} changed velocities");
+        assert!((got.time - want.time).abs() < 1e-12, "polite {cfg:?} time");
+    }
+}
+
+/// With a fixed chunk the polite submit count is exactly ⌈K/chunk⌉, the stats account every
+/// step, chunk and pause, and busy time (submit → completion) excludes the pauses. Turning polite
+/// off again restores full-speed ⌈K/MAX_BATCH⌉ batching.
+#[test]
+fn polite_fixed_chunk_submits_and_stats() {
+    const N: usize = 256;
+    const K: u64 = 23;
+    const CHUNK: u64 = 4;
+    let pause = std::time::Duration::from_millis(1);
+    let mut res = resident();
+    res.set_polite(Some(PoliteConfig {
+        fixed_chunk: Some(CHUNK),
+        pause,
+        ..PoliteConfig::default()
+    }));
+    res.upload(&cluster(31, N));
+    res.reset_polite_stats();
+
+    let before = res.submits();
+    res.step_many(DT, K);
+    let got = res.submits() - before;
+    let want = K.div_ceil(CHUNK);
+    assert_eq!(
+        got, want,
+        "polite: expected ⌈{K}/{CHUNK}⌉ = {want} submits, got {got}"
+    );
+
+    let st = res.polite_stats();
+    assert_eq!(st.steps, K);
+    assert_eq!(st.chunks, want);
+    assert!(
+        st.paused >= pause * want as u32,
+        "paused {:?} < {want}×{pause:?}",
+        st.paused
+    );
+    assert!(
+        st.busy > std::time::Duration::ZERO,
+        "busy time not recorded"
+    );
+    assert!(st.max_chunk_busy <= st.busy && st.max_chunk_busy > std::time::Duration::ZERO);
+
+    res.set_polite(None);
+    let k = GpuResidentLeapfrog::MAX_BATCH + 1;
+    let before = res.submits();
+    res.step_many(DT, k);
+    assert_eq!(
+        res.submits() - before,
+        2,
+        "polite off must restore full-speed batching"
+    );
+    assert_eq!(
+        res.polite_stats().steps,
+        K,
+        "full-speed steps must not count as polite"
     );
 }
 

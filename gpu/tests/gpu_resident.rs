@@ -548,6 +548,59 @@ fn polite_fixed_chunk_submits_and_stats() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Gate 12 — watchdog-safe chunking for the run commands (G1d).
+// ---------------------------------------------------------------------------------------------
+
+/// The Windows GPU watchdog (TDR) resets the driver when one submit runs past ~2 s.
+const TDR: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The run commands' chunking exists to keep every submit under the TDR, not to give way: so the
+/// time-adapted chunk must stay on (a fixed chunk can't follow a growing per-step cost), the
+/// budget must leave room for the per-step cost to jump between chunks (a chunk is sized from the
+/// PREVIOUS chunk's time, so a cost jump of ×J overshoots the budget by ×J — budget ≤ TDR/8 still
+/// survives an 8× jump), and the pause must cost small runs next to nothing (≤ 1 % of a chunk).
+#[test]
+fn watchdog_safe_chunking_bounds() {
+    let cfg = PoliteConfig::watchdog_safe();
+    assert_eq!(cfg.fixed_chunk, None, "chunk size must adapt to measured GPU time");
+    assert!(
+        cfg.busy_budget > std::time::Duration::ZERO && cfg.busy_budget <= TDR / 8,
+        "budget {:?} must be in (0, TDR/8 = {:?}] to survive an 8× per-step cost jump",
+        cfg.busy_budget,
+        TDR / 8
+    );
+    assert!(
+        cfg.pause.as_secs_f64() <= 0.01 * cfg.busy_budget.as_secs_f64(),
+        "pause {:?} must be ≤ 1 % of the budget {:?}",
+        cfg.pause,
+        cfg.busy_budget
+    );
+}
+
+/// At small N one step costs well under budget/MAX_BATCH, so watchdog-safe chunking must grow
+/// back to full MAX_BATCH submits — small runs keep today's batching. After one warm-up call (the
+/// adaptive chunk starts at 1 step), 3·MAX_BATCH steps should take 3 submits; one extra is allowed
+/// for a timing hiccup (e.g. the user's video sharing the GPU), but not the ~3·MAX_BATCH/4 that
+/// the 4 ms give-way default would need.
+#[test]
+fn watchdog_safe_chunking_keeps_full_batches_at_small_n() {
+    const N: usize = 256;
+    let mut res = resident();
+    res.set_polite(Some(PoliteConfig::watchdog_safe()));
+    res.upload(&cluster(37, N));
+    res.step_many(DT, 8); // warm-up: lets the adaptive chunk grow from its 1-step start
+
+    let k = 3 * GpuResidentLeapfrog::MAX_BATCH;
+    let before = res.submits();
+    res.step_many(DT, k);
+    let got = res.submits() - before;
+    assert!(
+        got <= 4,
+        "watchdog-safe chunking at N={N}: {k} steps took {got} submits, want ≈3 (full batches)"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
 // Timing bench (M4l, corrected in G1b): per-step cost across N, and what a full MAX_BATCH costs.
 // ---------------------------------------------------------------------------------------------
 

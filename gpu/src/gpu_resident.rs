@@ -1306,6 +1306,14 @@ impl Default for PoliteConfig {
     }
 }
 
+impl PoliteConfig {
+    /// Chunking for the long-run commands: keeps every submit well under the Windows GPU
+    /// watchdog (TDR, ~2 s), at close to full speed. Not a give-way mode.
+    pub fn watchdog_safe() -> Self {
+        todo!("G1d: watchdog-safe chunking")
+    }
+}
+
 /// What polite stepping did, accumulated since the last
 /// [`reset_polite_stats`](GpuResidentLeapfrog::reset_polite_stats).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

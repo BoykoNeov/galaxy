@@ -14,7 +14,7 @@
 
 use galaxy_core::DVec3;
 use galaxy_gpu::GpuMortonBuilder;
-use galaxy_solvers::reference_morton;
+use galaxy_solvers::{morton_key, reference_morton};
 
 fn builder() -> GpuMortonBuilder {
     GpuMortonBuilder::new().expect("wgpu adapter required for GPU Morton-stage tests")
@@ -35,19 +35,8 @@ fn cloud(seed: u64, n: usize, r: f64, center: DVec3) -> Vec<DVec3> {
         .collect()
 }
 
-/// Local Morton interleave, mirroring the (unit-tested) private `morton3` in
-/// `galaxy_solvers::lbvh` — used to check the GPU code is the interleave of its lanes.
-fn expand10(v: u32) -> u32 {
-    let mut x = v & 0x3ff;
-    x = (x | (x << 16)) & 0x030000ff;
-    x = (x | (x << 8)) & 0x0300f00f;
-    x = (x | (x << 4)) & 0x030c30c3;
-    x = (x | (x << 2)) & 0x09249249;
-    x
-}
-fn morton3(l: [u32; 3]) -> u32 {
-    expand10(l[0]) | (expand10(l[1]) << 1) | (expand10(l[2]) << 2)
-}
+/// Lanes per axis: 20 bits (G1c).
+const CELLS: u32 = 1 << 20;
 
 // ---------------------------------------------------------------------------
 // bbox reduction — isolated from f32-vs-f64 by reducing over the SAME f32 positions
@@ -126,11 +115,17 @@ fn gpu_lanes_agree_with_reference_within_one() {
                 exact += 1;
             }
         }
-        // Boundary straddles are rare — the overwhelming majority must be exact.
+        // Boundary straddles are bounded by the f32 error budget, so most lanes are exact.
+        // With 20-bit lanes (G1c) f32's 24-bit mantissa leaves ~4 bits of headroom: narrowing
+        // the position (½ ulp of |p| ≈ 3) plus rounding `(p − bmin)·scale` (½ ulp of up to
+        // 2²⁰) is ≈ 1/30–1/16 lane per axis, so ≈ 2–5 % of axes straddle a cell edge and
+        // ≈ 6–15 % of particles have one inexact lane. (The old > 0.95 bar assumed 10-bit
+        // lanes, with 14 bits of headroom.) Measured on this box: ≈ 0.92 exact.
         let frac = exact as f64 / pos.len() as f64;
+        eprintln!("seed {seed}: {frac:.3} of particles have all three lanes exact");
         assert!(
-            frac > 0.95,
-            "seed {seed}: only {frac:.3} of lanes exact (expected >0.95)"
+            frac > 0.85,
+            "seed {seed}: only {frac:.3} of lanes exact (expected >0.85 from the f32 budget)"
         );
     }
 }
@@ -149,12 +144,12 @@ fn gpu_lanes_large_coordinate_divergence_is_characterized() {
     let mut max_gap = 0i64;
     for (g, r) in out.lanes.iter().zip(&refr.lanes) {
         for a in 0..3 {
-            assert!(g[a] < 1024, "lane out of range: {}", g[a]);
+            assert!(g[a] < CELLS, "lane out of range: {}", g[a]);
             max_gap = max_gap.max((g[a] as i64 - r[a] as i64).abs());
         }
     }
     // Characterization: at |x|≈1e6 with span≈6, an f32 ulp (~0.12) dwarfs a cell
-    // (~6/1024 world units), so `p − bmin` cancellation coarsens the quantization and
+    // (~6/2²⁰ world units), so `p − bmin` cancellation coarsens the quantization and
     // lanes diverge from the f64 reference by several cells — the analogue of the
     // direct-sum "|x|≈5000 degrades to ~5e-3" honesty (observed max gap ~6 here; at
     // |x|≈1e5 it is still only ~1 — the divergence is coordinate-driven). We assert only
@@ -168,7 +163,8 @@ fn gpu_lanes_large_coordinate_divergence_is_characterized() {
 // structural + determinism
 // ---------------------------------------------------------------------------
 
-/// Every code is a valid 30-bit interleave of its own in-range lanes.
+/// Every code is the 60-bit key ([`morton_key`], unit-tested against a brute-force
+/// interleave in `galaxy_solvers`) of its own in-range lanes.
 #[test]
 fn gpu_codes_are_interleave_of_in_range_lanes() {
     let pos = cloud(9, 5000, 3.0, DVec3::ZERO);
@@ -176,10 +172,14 @@ fn gpu_codes_are_interleave_of_in_range_lanes() {
     assert_eq!(out.codes.len(), out.lanes.len());
     for (c, l) in out.codes.iter().zip(&out.lanes) {
         for &lane in l {
-            assert!(lane < 1024, "lane {lane} out of [0,1024)");
+            assert!(lane < CELLS, "lane {lane} out of [0, 2^20)");
         }
-        assert!(*c < (1u32 << 30), "code {c} exceeds 30 bits");
-        assert_eq!(*c, morton3(*l), "code must be the interleave of its lanes");
+        assert_eq!(
+            *c & !0x3FFF_FFFF_3FFF_FFFF,
+            0,
+            "key {c:#x} uses bits outside the two 30-bit words"
+        );
+        assert_eq!(*c, morton_key(*l), "code must be the key of its lanes");
     }
 }
 
@@ -211,9 +211,9 @@ fn gpu_single_particle() {
     assert_eq!(out.bbox_min, [2.0_f32, -3.0, 4.0]);
     assert_eq!(out.bbox_max, [2.0_f32, -3.0, 4.0]);
     for &lane in &out.lanes[0] {
-        assert!(lane < 1024);
+        assert!(lane < CELLS);
     }
-    assert_eq!(out.codes[0], morton3(out.lanes[0]));
+    assert_eq!(out.codes[0], morton_key(out.lanes[0]));
 }
 
 /// Coincident particles land in the same cell ⇒ identical lanes and codes.

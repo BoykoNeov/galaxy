@@ -270,9 +270,9 @@ fn gpu_lbvh_theta_zero_survives_a_real_topology_straddle() {
         let gpu_codes = morton.compute(&s.pos).codes;
         let f64_codes = reference_morton(&s.pos).codes;
         let g_order = sorter.sort(&gpu_codes).order;
-        let g_sorted: Vec<u32> = g_order.iter().map(|&i| gpu_codes[i as usize]).collect();
+        let g_sorted: Vec<u64> = g_order.iter().map(|&i| gpu_codes[i as usize]).collect();
         let f_order = reference_sort(&f64_codes);
-        let f_sorted: Vec<u32> = f_order.iter().map(|&i| f64_codes[i as usize]).collect();
+        let f_sorted: Vec<u64> = f_order.iter().map(|&i| f64_codes[i as usize]).collect();
         let gt = reference_karras(&g_sorted);
         let ft = reference_karras(&f_sorted);
         if gt.left != ft.left || gt.right != ft.right || gt.parent != ft.parent {

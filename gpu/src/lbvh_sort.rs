@@ -98,7 +98,7 @@ pub struct GpuSort {
     /// The permutation of `0..n` that sorts bodies by `(code, original index)`.
     pub order: Vec<u32>,
     /// The codes in sorted order (`sorted_codes[k] == codes[order[k]]`), non-decreasing.
-    pub sorted_codes: Vec<u32>,
+    pub sorted_codes: Vec<u64>,
 }
 
 /// Uniform block mirroring the WGSL `Params` (16-byte aligned): body count + current
@@ -307,105 +307,8 @@ impl GpuSorter {
 
     /// Sort the bodies by `(code, original index)` on the GPU, returning the permutation
     /// `order` and the sorted key array. `codes` may be empty (yields empty output).
-    pub fn sort(&mut self, codes: &[u32]) -> GpuSort {
-        let n = codes.len();
-        if n == 0 {
-            return GpuSort {
-                order: Vec::new(),
-                sorted_codes: Vec::new(),
-            };
-        }
-        self.ensure_capacity(n);
-
-        // Seed buffer A: keys = codes, payload = index order 0..n.
-        let idx0: Vec<u32> = (0..n as u32).collect();
-        let key_a = self.key_a.as_ref().expect("buffers ensured above");
-        let idx_a = self.idx_a.as_ref().expect("buffers ensured above");
-        self.queue
-            .write_buffer(key_a, 0, bytemuck::cast_slice(codes));
-        self.queue
-            .write_buffer(idx_a, 0, bytemuck::cast_slice(&idx0));
-
-        // Per-pass params (n + this pass's shift).
-        for p in 0..NUM_PASSES as usize {
-            let params = Params {
-                n: n as u32,
-                shift: p as u32 * RADIX_BITS,
-                _pad: [0; 2],
-            };
-            self.queue
-                .write_buffer(&self.params_bufs[p], 0, bytemuck::bytes_of(&params));
-        }
-
-        let bind_groups = self
-            .bind_groups
-            .as_ref()
-            .expect("bind groups ensured above");
-        let bytes = std::mem::size_of_val(codes) as u64;
-
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        for bg in bind_groups.iter() {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("gpu-sort-radix-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, bg, &[]);
-            pass.dispatch_workgroups(1, 1, 1); // single-invocation counting sort
-        }
-        // The result lands in the buffer written by the last pass: A after an even pass
-        // count, B after an odd one. Selecting by parity (rather than hardcoding A) keeps
-        // this correct if a future refinement changes NUM_PASSES — e.g. the 63-bit two-word
-        // sort — where hardcoding A would silently read stale pre-sort data.
-        let key_b = self.key_b.as_ref().expect("buffers ensured above");
-        let idx_b = self.idx_b.as_ref().expect("buffers ensured above");
-        let (final_keys, final_idx) = if NUM_PASSES.is_multiple_of(2) {
-            (key_a, idx_a)
-        } else {
-            (key_b, idx_b)
-        };
-        let keys_rb = self.keys_readback.as_ref().expect("buffers ensured above");
-        let idx_rb = self.idx_readback.as_ref().expect("buffers ensured above");
-        enc.copy_buffer_to_buffer(final_keys, 0, keys_rb, 0, bytes);
-        enc.copy_buffer_to_buffer(final_idx, 0, idx_rb, 0, bytes);
-        self.queue.submit([enc.finish()]);
-
-        // Map both readbacks, wait once, read. A map failure here is a genuine GPU loss
-        // (new() already validated the device), so — like the CPU solvers' asserts on
-        // infallible paths — it panics rather than silently corrupting state.
-        let keys_slice = keys_rb.slice(..bytes);
-        let idx_slice = idx_rb.slice(..bytes);
-        let (tx, rx) = std::sync::mpsc::channel();
-        for slice in [&keys_slice, &idx_slice] {
-            let tx = tx.clone();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-        }
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("gpu poll failed");
-        for _ in 0..2 {
-            rx.recv()
-                .expect("map channel closed")
-                .expect("gpu buffer map failed");
-        }
-
-        let keys_data = keys_slice.get_mapped_range();
-        let sorted_codes: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&keys_data)[..n].to_vec();
-        let idx_data = idx_slice.get_mapped_range();
-        let order: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&idx_data)[..n].to_vec();
-
-        drop(keys_data);
-        drop(idx_data);
-        keys_rb.unmap();
-        idx_rb.unmap();
-
-        GpuSort {
-            order,
-            sorted_codes,
-        }
+    pub fn sort(&mut self, codes: &[u64]) -> GpuSort {
+        let _ = codes;
+        todo!("G1c: two-word key sort")
     }
 }

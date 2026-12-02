@@ -747,57 +747,8 @@ impl GpuLbvhParallel {
 
     /// Stable parallel radix sort of `codes` by `(code, original index)` — the
     /// [`galaxy_solvers::reference_sort`] order, bit-for-bit.
-    pub fn sort(&mut self, codes: &[u32]) -> GpuSort {
-        let n = codes.len();
-        if n == 0 {
-            return GpuSort {
-                order: Vec::new(),
-                sorted_codes: Vec::new(),
-            };
-        }
-        let st = wgpu::BufferUsages::STORAGE;
-        let iota: Vec<u32> = (0..n as u32).collect();
-        let key_a = self.init("par-key-a", bytemuck::cast_slice(codes), st);
-        let idx_a = self.init("par-idx-a", bytemuck::cast_slice(&iota), st);
-        let key_b = self.storage("par-key-b", 4 * n as u64);
-        let idx_b = self.storage("par-idx-b", 4 * n as u64);
-        let hist = self.storage("par-hist", 4 * (WG * sort_blocks(n)) as u64);
-        let base = self.storage("par-digit-base", 4 * WG as u64);
-        let params = sort_params(n);
-        let bgs: [wgpu::BindGroup; SORT_PASSES] = std::array::from_fn(|p| {
-            let ub = self.init(
-                "par-sort-params",
-                bytemuck::bytes_of(&params[p]),
-                wgpu::BufferUsages::UNIFORM,
-            );
-            let (sk, si, dk, di) = if p % 2 == 0 {
-                (&key_a, &idx_a, &key_b, &idx_b)
-            } else {
-                (&key_b, &idx_b, &key_a, &idx_a)
-            };
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("par-sort-bg"),
-                layout: &self.k.sort_bgl,
-                entries: &[
-                    bg_entry(0, &ub),
-                    bg_entry(1, sk),
-                    bg_entry(2, si),
-                    bg_entry(3, dk),
-                    bg_entry(4, di),
-                    bg_entry(5, &hist),
-                    bg_entry(6, &base),
-                ],
-            })
-        });
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        self.k.encode_sort(&mut enc, &bgs, n);
-        let out = self.submit_and_read(enc, &[&key_a, &idx_a]);
-        GpuSort {
-            sorted_codes: bytemuck::cast_slice::<u8, u32>(&out[0])[..n].to_vec(),
-            order: bytemuck::cast_slice::<u8, u32>(&out[1])[..n].to_vec(),
-        }
+    pub fn sort(&mut self, codes: &[u64]) -> GpuSort {
+        todo!("G1c: two-word key sort")
     }
 
     /// The tree + aggregate buffers for `n >= 2`, encoded into `enc`.
@@ -869,167 +820,23 @@ impl GpuLbvhParallel {
     /// [`crate::GpuLbvhBuilder::build`]. Panics if the input lengths disagree.
     pub fn build(
         &mut self,
-        sorted_codes: &[u32],
+        sorted_codes: &[u64],
         sorted_pos: &[DVec3],
         sorted_mass: &[f64],
     ) -> GpuLbvhTree {
-        let n = sorted_codes.len();
-        assert_eq!(sorted_pos.len(), n, "sorted_pos length must equal N");
-        assert_eq!(sorted_mass.len(), n, "sorted_mass length must equal N");
-        if n <= 1 {
-            let p: Vec<[f32; 3]> = sorted_pos
-                .iter()
-                .map(|p| [p.x as f32, p.y as f32, p.z as f32])
-                .collect();
-            return GpuLbvhTree {
-                n,
-                left: Vec::new(),
-                right: Vec::new(),
-                parent: vec![NO_PARENT; n],
-                aabb_min: p.clone(),
-                aabb_max: p.clone(),
-                com: p,
-                mass: sorted_mass.iter().map(|&m| m as f32).collect(),
-            };
-        }
-        let total = 2 * n - 1;
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let b = self.encode_build(&mut enc, sorted_codes, sorted_pos, sorted_mass);
-        let out = self.submit_and_read(
-            enc,
-            &[
-                &b.children,
-                &b.parent,
-                &b.node_min,
-                &b.node_max,
-                &b.node_com,
-            ],
-        );
-        let ch: &[u32] = bytemuck::cast_slice(&out[0]);
-        let mn: &[f32] = bytemuck::cast_slice(&out[2]);
-        let mx: &[f32] = bytemuck::cast_slice(&out[3]);
-        let cm: &[f32] = bytemuck::cast_slice(&out[4]);
-        let xyz = |f: &[f32], u: usize| [f[4 * u], f[4 * u + 1], f[4 * u + 2]];
-        GpuLbvhTree {
-            n,
-            left: (0..n - 1).map(|i| ch[2 * i]).collect(),
-            right: (0..n - 1).map(|i| ch[2 * i + 1]).collect(),
-            parent: bytemuck::cast_slice::<u8, u32>(&out[1])[..total].to_vec(),
-            aabb_min: (0..total).map(|u| xyz(mn, u)).collect(),
-            aabb_max: (0..total).map(|u| xyz(mx, u)).collect(),
-            com: (0..total).map(|u| xyz(cm, u)).collect(),
-            mass: (0..total).map(|u| cm[4 * u + 3]).collect(),
-        }
+        todo!("G1c: 64-bit delta")
     }
 
     /// [`build`](Self::build), then the level-synchronous DFS flatten and the M4f geometry
     /// gather. Same contract and edge cases as [`crate::GpuLbvhFlattener::build_flat`].
     pub fn build_flat(
         &mut self,
-        sorted_codes: &[u32],
+        sorted_codes: &[u64],
         sorted_pos: &[DVec3],
         sorted_mass: &[f64],
         order: &[u32],
     ) -> GpuLbvhFlat {
-        let n = sorted_codes.len();
-        assert_eq!(sorted_pos.len(), n, "sorted_pos length must equal N");
-        assert_eq!(sorted_mass.len(), n, "sorted_mass length must equal N");
-        assert_eq!(order.len(), n, "order length must equal N");
-        if n == 0 {
-            return GpuLbvhFlat::empty();
-        }
-        if n == 1 {
-            let p = [
-                sorted_pos[0].x as f32,
-                sorted_pos[0].y as f32,
-                sorted_pos[0].z as f32,
-            ];
-            return GpuLbvhFlat {
-                n: 1,
-                center: vec![p],
-                half_extents: vec![[0.0; 3]],
-                com: vec![p],
-                mass: vec![sorted_mass[0] as f32],
-                delta: vec![0.0],
-                next: vec![1],
-                body_start: vec![0],
-                body_count: vec![1],
-                leaf_bodies: vec![order[0]],
-            };
-        }
-        let total = 2 * n - 1;
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        let b = self.encode_build(&mut enc, sorted_codes, sorted_pos, sorted_mass);
-
-        let order_buf = self.init(
-            "par-order",
-            bytemuck::cast_slice(order),
-            wgpu::BufferUsages::STORAGE,
-        );
-        let slot = self.storage("par-slot", 4 * total as u64);
-        let slot_meta = self.storage("par-slot-meta", 16 * total as u64);
-        let leaf_bodies = self.storage("par-leaf-bodies", 4 * n as u64);
-        let geo: [wgpu::Buffer; 3] =
-            std::array::from_fn(|_| self.storage("par-geo", 16 * total as u64));
-        let flat_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("par-flat-bg"),
-            layout: &self.k.flat_bgl,
-            entries: &[
-                bg_entry(0, &b.params),
-                self.k.level_entry(),
-                bg_entry(2, &b.children),
-                bg_entry(3, &b.node_info),
-                bg_entry(4, &order_buf),
-                bg_entry(5, &slot),
-                bg_entry(6, &slot_meta),
-                bg_entry(7, &leaf_bodies),
-            ],
-        });
-        let geom_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("par-geom-bg"),
-            layout: &self.geom_bgl,
-            entries: &[
-                bg_entry(0, &b.params),
-                bg_entry(1, &slot_meta),
-                bg_entry(2, &b.node_min),
-                bg_entry(3, &b.node_max),
-                bg_entry(4, &b.node_com),
-                bg_entry(5, &geo[0]),
-                bg_entry(6, &geo[1]),
-                bg_entry(7, &geo[2]),
-            ],
-        });
-        self.k.encode_flatten(&mut enc, &flat_bg, n);
-        ParallelKernels::pass(
-            &mut enc,
-            "par-geometry",
-            &self.geom_pl,
-            &geom_bg,
-            &[],
-            (total as u32).div_ceil(WG),
-        );
-        let out = self.submit_and_read(enc, &[&slot_meta, &leaf_bodies, &geo[0], &geo[1], &geo[2]]);
-        let meta: &[u32] = bytemuck::cast_slice(&out[0]);
-        let g0: &[f32] = bytemuck::cast_slice(&out[2]);
-        let g1: &[f32] = bytemuck::cast_slice(&out[3]);
-        let g2: &[f32] = bytemuck::cast_slice(&out[4]);
-        let xyz = |f: &[f32], d: usize| [f[4 * d], f[4 * d + 1], f[4 * d + 2]];
-        GpuLbvhFlat {
-            n,
-            center: (0..total).map(|d| xyz(g0, d)).collect(),
-            delta: (0..total).map(|d| g0[4 * d + 3]).collect(),
-            half_extents: (0..total).map(|d| xyz(g1, d)).collect(),
-            mass: (0..total).map(|d| g1[4 * d + 3]).collect(),
-            com: (0..total).map(|d| xyz(g2, d)).collect(),
-            next: (0..total).map(|d| meta[4 * d]).collect(),
-            body_start: (0..total).map(|d| meta[4 * d + 1]).collect(),
-            body_count: (0..total).map(|d| meta[4 * d + 2]).collect(),
-            leaf_bodies: bytemuck::cast_slice::<u8, u32>(&out[1])[..n].to_vec(),
-        }
+        todo!("G1c: two-word keys")
     }
 }
 

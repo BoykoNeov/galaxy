@@ -15,6 +15,7 @@ pub use barnes_hut::{BarnesHut, BuildMode, FlatNode, FlatTree, TreeGravity};
 pub use direct_sum::DirectSum;
 pub use external::ExternalField;
 pub use lbvh::{
-    reference_aggregate, reference_flatten, reference_karras, reference_morton, reference_sort,
-    KarrasAgg, KarrasTree, Lbvh, LbvhFlat, LbvhNode, MortonBounds, MortonReference, NO_PARENT,
+    morton_key, reference_aggregate, reference_flatten, reference_karras, reference_morton,
+    reference_sort, KarrasAgg, KarrasTree, Lbvh, LbvhFlat, LbvhNode, MortonBounds, MortonReference,
+    NO_PARENT,
 };

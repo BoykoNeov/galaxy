@@ -156,8 +156,8 @@ pub struct GpuMorton {
     pub bbox_max: [f32; 3],
     /// Per-particle quantized lanes `[x, y, z]`, each in `[0, 1024)`.
     pub lanes: Vec<[u32; 3]>,
-    /// Per-particle interleaved 30-bit Morton codes.
-    pub codes: Vec<u32>,
+    /// Per-particle 60-bit Morton keys (G1c).
+    pub codes: Vec<u64>,
 }
 
 /// GPU Morton + bounding-box build stage. Holds a reusable wgpu compute context built
@@ -367,116 +367,7 @@ impl GpuMortonBuilder {
     /// Compute the bounding box + Morton codes for `pos` on the GPU. `pos` may be empty
     /// (yields empty `lanes`/`codes` and a degenerate bbox with no dispatch).
     pub fn compute(&mut self, pos: &[DVec3]) -> GpuMorton {
-        let n = pos.len();
-        if n == 0 {
-            return GpuMorton {
-                bbox_min: [0.0; 3],
-                bbox_max: [0.0; 3],
-                lanes: Vec::new(),
-                codes: Vec::new(),
-            };
-        }
-        self.ensure_capacity(n);
-
-        // Narrow positions f64 → f32 (the toolchain-forced precision reduction).
-        let bodies: Vec<[f32; 4]> = pos
-            .iter()
-            .map(|p| [p.x as f32, p.y as f32, p.z as f32, 0.0])
-            .collect();
-        let params = Params {
-            n: n as u32,
-            _pad: [0; 3],
-        };
-
-        let pos_buf = self.pos_buf.as_ref().expect("buffers ensured above");
-        let lanes_buf = self.lanes_buf.as_ref().expect("buffers ensured above");
-        let codes_buf = self.codes_buf.as_ref().expect("buffers ensured above");
-        let lanes_rb = self.lanes_readback.as_ref().expect("buffers ensured above");
-        let codes_rb = self.codes_readback.as_ref().expect("buffers ensured above");
-        let bind_group = self.bind_group.as_ref().expect("bind group ensured above");
-
-        self.queue
-            .write_buffer(pos_buf, 0, bytemuck::cast_slice(&bodies));
-        self.queue
-            .write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));
-
-        let lane_bytes = (n * std::mem::size_of::<[u32; 4]>()) as u64;
-        let code_bytes = (n * std::mem::size_of::<u32>()) as u64;
-
-        let mut enc = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("gpu-morton-reduce-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.reduce_pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            pass.dispatch_workgroups(1, 1, 1); // single-workgroup reduction
-        }
-        {
-            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("gpu-morton-quantize-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.quantize_pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
-            pass.dispatch_workgroups((n as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
-        }
-        enc.copy_buffer_to_buffer(&self.bbox_buf, 0, &self.bbox_readback, 0, BBOX_BYTES);
-        enc.copy_buffer_to_buffer(lanes_buf, 0, lanes_rb, 0, lane_bytes);
-        enc.copy_buffer_to_buffer(codes_buf, 0, codes_rb, 0, code_bytes);
-        self.queue.submit([enc.finish()]);
-
-        // Map all three readbacks, wait once, read. A map failure here is a genuine GPU
-        // loss (new() already validated the device), so — like the CPU solvers' asserts
-        // on infallible paths — it panics rather than silently corrupting state.
-        let bbox_slice = self.bbox_readback.slice(..BBOX_BYTES);
-        let lanes_slice = lanes_rb.slice(..lane_bytes);
-        let codes_slice = codes_rb.slice(..code_bytes);
-        let (tx, rx) = std::sync::mpsc::channel();
-        for slice in [&bbox_slice, &lanes_slice, &codes_slice] {
-            let tx = tx.clone();
-            slice.map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-        }
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("gpu poll failed");
-        for _ in 0..3 {
-            rx.recv()
-                .expect("map channel closed")
-                .expect("gpu buffer map failed");
-        }
-
-        let bbox_data = bbox_slice.get_mapped_range();
-        let bbox_f: &[f32] = bytemuck::cast_slice(&bbox_data);
-        let bbox_min = [bbox_f[0], bbox_f[1], bbox_f[2]];
-        let bbox_max = [bbox_f[4], bbox_f[5], bbox_f[6]];
-
-        let lanes_data = lanes_slice.get_mapped_range();
-        let lanes_u: &[u32] = bytemuck::cast_slice(&lanes_data);
-        let lanes: Vec<[u32; 3]> = (0..n)
-            .map(|i| [lanes_u[i * 4], lanes_u[i * 4 + 1], lanes_u[i * 4 + 2]])
-            .collect();
-
-        let codes_data = codes_slice.get_mapped_range();
-        let codes: Vec<u32> = bytemuck::cast_slice::<u8, u32>(&codes_data)[..n].to_vec();
-
-        drop(bbox_data);
-        drop(lanes_data);
-        drop(codes_data);
-        self.bbox_readback.unmap();
-        lanes_rb.unmap();
-        codes_rb.unmap();
-
-        GpuMorton {
-            bbox_min,
-            bbox_max,
-            lanes,
-            codes,
-        }
+        let _ = pos;
+        todo!("G1c: 20-bit lanes, two-word keys")
     }
 }

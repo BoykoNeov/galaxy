@@ -20,16 +20,23 @@
 //! longest side `s = max(2·half_extents)` rather than an octree cube's `2·half`.
 //!
 //! ## Determinism
-//! Morton ties (particles in the same 1024³ cell, or coincident) are broken by
+//! Morton ties (particles in the same 2²⁰-per-axis cell, or coincident) are broken by
 //! original index in the sort *and* in the Karras `δ` prefix test, so the tree
 //! topology — and therefore the forces — are a deterministic function of the input.
+//!
+//! ## Key resolution: 20 bits per axis (G1c)
+//! Keys were 30-bit (10 bits per axis) until G1c. On a galaxy whose box is stretched by a
+//! few far particles (S3c: one at r = 442, half the mass inside r = 0.74) a 1024³ grid has
+//! cells 0.47 wide, so 95 % of particles shared a code, the tie-break split them by array
+//! index instead of space, and the GPU traversal ran ~20× its uniform-cloud cost (plan
+//! `resumed-silicon-torrent.md`, G1). The key is now the 60-bit Morton interleave of 20-bit
+//! lanes, carried in a `u64` as two 30-bit words — see [`morton_key`].
 
 use galaxy_core::{DVec3, ForceSolver, State};
 
-/// Morton grid resolution per axis: 10 bits ⇒ 1024³ cells ⇒ a 30-bit `u32` code.
-/// 63-bit (2¹ per axis, two-word sort on the GPU) is the deferred resolution
-/// refinement for the dense-core / large-coordinate regime.
-const MORTON_BITS: u32 = 10;
+/// Morton grid resolution per axis: 20 bits ⇒ 2²⁰ cells per axis ⇒ a 60-bit key
+/// ([`morton_key`]).
+const MORTON_BITS: u32 = 20;
 
 /// Spread the low 10 bits of `v` so consecutive bits sit 3 apart (`b9…b0` →
 /// `b9 0 0 b8 0 0 … b0`), the per-axis step of a 3D Morton interleave. Bits above
@@ -49,7 +56,20 @@ fn morton3(x: u32, y: u32, z: u32) -> u32 {
     expand10(x) | (expand10(y) << 1) | (expand10(z) << 2)
 }
 
-/// Quantize a position into its three 10-bit Morton lanes. `bmin` is the cube's low
+/// The Morton sort key of three 20-bit lanes: the 60-bit interleave (bit `3k + a` = bit `k`
+/// of lane `a`), stored in a `u64` as two 30-bit words — the interleave of the lanes' **high**
+/// 10 bits in bits 32..62 and of their **low** 10 bits in bits 0..30 (bits 30, 31 and 63 are
+/// zero). Interleaving high and low halves separately is exactly the 60-bit interleave split at
+/// bit 30, so the key orders identically to the true 60-bit code, and its common-prefix lengths
+/// are a strictly increasing function of the true ones (+2 within the high word, +4 within the
+/// low) — all the Karras build ever compares. The GPU carries it as `vec2<u32>(low, high)`,
+/// which is this `u64`'s little-endian byte layout.
+pub fn morton_key(lanes: [u32; 3]) -> u64 {
+    let _ = lanes;
+    todo!("G1c: 60-bit Morton key")
+}
+
+/// Quantize a position into its three 20-bit Morton lanes. `bmin` is the cube's low
 /// corner and `scale = cells / size` maps a coordinate into `[0, cells)`; each lane is
 /// floored and clamped to `[0, cells-1]` (the `(1+1e-9)` bbox pad keeps interior points
 /// off the upper edge, but degenerate/2D inputs can still land there — clamp guards it).
@@ -73,24 +93,24 @@ pub struct MortonBounds {
     pub bmin: DVec3,
     /// Cube edge length (`2·half`).
     pub size: f64,
-    /// Quantization scale `cells / size` (`cells = 1024`).
+    /// Quantization scale `cells / size` (`cells = 2²⁰`).
     pub scale: f64,
 }
 
 /// Reference (f64) Morton quantization: the exact prologue of [`LbvhFlat::build`],
 /// exposed so the deferred GPU-resident build stage can be gated against it. Holds the
-/// bounding cube, the per-particle quantized lanes `[x, y, z]` (each in `[0, 1024)`),
-/// and the interleaved 30-bit codes. The GPU stage runs this same pipeline in f32; the
+/// bounding cube, the per-particle quantized lanes `[x, y, z]` (each in `[0, 2²⁰)`),
+/// and the 60-bit [`morton_key`]s. The GPU stage runs this same pipeline in f32; the
 /// gate compares **lanes** (±1 tolerance), since a 1-bit lane change jumps the code by a
 /// large power of two.
 #[derive(Clone, Debug)]
 pub struct MortonReference {
     /// The bounding cube + quantization scale.
     pub bounds: MortonBounds,
-    /// Per-particle quantized lanes `[x, y, z]`, each in `[0, 1024)`.
+    /// Per-particle quantized lanes `[x, y, z]`, each in `[0, 2²⁰)`.
     pub lanes: Vec<[u32; 3]>,
-    /// Per-particle interleaved 30-bit Morton codes (`morton3` of the lanes).
-    pub codes: Vec<u32>,
+    /// Per-particle 60-bit Morton keys ([`morton_key`] of the lanes).
+    pub codes: Vec<u64>,
 }
 
 /// Compute the reference bounding cube and Morton codes for `pos` (f64). This is the
@@ -100,8 +120,8 @@ pub struct MortonReference {
 ///
 /// Convention (must be preserved by any GPU port): cube center `0.5·(lo+hi)`, half
 /// `(0.5·(hi−lo).max_element()).max(1e-12)·(1+1e-9)`, `bmin = center − half`,
-/// `size = 2·half`, `scale = 1024 / size`, lane `= floor((p−bmin)·scale)` clamped to
-/// `[0, 1023]`.
+/// `size = 2·half`, `scale = 2²⁰ / size`, lane `= floor((p−bmin)·scale)` clamped to
+/// `[0, 2²⁰ − 1]`.
 pub fn reference_morton(pos: &[DVec3]) -> MortonReference {
     assert!(
         !pos.is_empty(),
@@ -120,7 +140,7 @@ pub fn reference_morton(pos: &[DVec3]) -> MortonReference {
     let scale = (1u32 << MORTON_BITS) as f64 / size;
 
     let lanes: Vec<[u32; 3]> = pos.iter().map(|&p| morton_lanes(p, bmin, scale)).collect();
-    let codes: Vec<u32> = lanes.iter().map(|l| morton3(l[0], l[1], l[2])).collect();
+    let codes: Vec<u64> = lanes.iter().map(|&l| morton_key(l)).collect();
     MortonReference {
         bounds: MortonBounds { bmin, size, scale },
         lanes,
@@ -134,13 +154,13 @@ pub fn reference_morton(pos: &[DVec3]) -> MortonReference {
 /// the GPU sort stage (exactly as [`reference_morton`] is the oracle for the GPU Morton+bbox
 /// stage).
 ///
-/// The key is the **pair** `(code, index)`: equal codes (same 1024³ cell, or coincident
+/// The key is the **pair** `(code, index)`: equal codes (same Morton cell, or coincident
 /// particles) break ties by ascending original index. Because `index` is unique, the
 /// resulting permutation is a *total* order — a deterministic function of `codes` alone —
 /// and any correct stable sort keyed on `code` over the input order `0..n` reproduces it.
 /// That is the exact ordering a GPU radix sort must match (bit-for-bit; the sort is pure
 /// integer, so there is no precision caveat here, unlike the f32 Morton stage).
-pub fn reference_sort(codes: &[u32]) -> Vec<u32> {
+pub fn reference_sort(codes: &[u64]) -> Vec<u32> {
     let mut order: Vec<u32> = (0..codes.len() as u32).collect();
     order.sort_by_key(|&i| (codes[i as usize], i));
     order
@@ -148,9 +168,11 @@ pub fn reference_sort(codes: &[u32]) -> Vec<u32> {
 
 /// Augmented-key common-prefix length δ(a, b) over the **sorted** array (Karras 2012).
 /// The augmented key is `(code, sorted_position)`: when two codes are equal the prefix
-/// extends into the position bits (`32 + clz(a ^ b)`), so all keys are distinct and the
+/// extends into the position bits (`64 + clz(a ^ b)`), so all keys are distinct and the
 /// tree topology is well-defined even for coincident particles. Out-of-range ⇒ −1.
-fn delta(codes: &[u32], a: i64, b: i64) -> i64 {
+/// Range: `[0, 96)` — which bounds the number of distinct prefix lengths (tree levels)
+/// the GPU's level-synchronous passes walk.
+fn delta(codes: &[u64], a: i64, b: i64) -> i64 {
     let n = codes.len() as i64;
     if b < 0 || b >= n {
         return -1;
@@ -158,7 +180,7 @@ fn delta(codes: &[u32], a: i64, b: i64) -> i64 {
     let (ca, cb) = (codes[a as usize], codes[b as usize]);
     if ca == cb {
         // Codes tie: extend into the (distinct) sorted positions.
-        32 + (a as u32 ^ b as u32).leading_zeros() as i64
+        64 + (a as u32 ^ b as u32).leading_zeros() as i64
     } else {
         (ca ^ cb).leading_zeros() as i64
     }
@@ -192,7 +214,7 @@ struct Internal {
 /// disagreed would be silent topology drift. The GPU port replicates this
 /// exact search; note the indices are **signed** (`delta` returns −1 for out-of-range
 /// probes) — a `u32` port breaks at the range boundaries.
-fn karras_node(codes: &[u32], ii: usize) -> Internal {
+fn karras_node(codes: &[u64], ii: usize) -> Internal {
     let d0 = |a: i64, b: i64| delta(codes, a, b);
     let i = ii as i64;
     // Direction of the range: toward the neighbour sharing the longer prefix.
@@ -252,7 +274,7 @@ pub const NO_PARENT: u32 = u32::MAX;
 /// internal 0 ⇒ unified index `N`). A unified index `u` is a **leaf iff `u < N`**, so no
 /// tag bit is needed. `parent[root] == NO_PARENT`.
 ///
-/// Because the topology is a pure-integer function of the sorted codes (δ over `u32`), a
+/// Because the topology is a pure-integer function of the sorted codes (δ over `u64`), a
 /// GPU port must reproduce this **bit-for-bit** given the same `sorted_codes` — there is
 /// no f32 divergence in this step (that lives upstream, in the Morton codes).
 #[derive(Clone, Debug)]
@@ -273,7 +295,7 @@ pub struct KarrasTree {
 /// pointers — the parents the recursion-based CPU [`flatten`] never needs but a GPU
 /// atomic-flag bottom-up walk does. Shares [`karras_node`] with the CPU build so the
 /// topology is identical. `sorted_codes` must be non-empty.
-pub fn reference_karras(sorted_codes: &[u32]) -> KarrasTree {
+pub fn reference_karras(sorted_codes: &[u64]) -> KarrasTree {
     let n = sorted_codes.len();
     assert!(n > 0, "reference_karras requires a non-empty system");
     let n_internal = n - 1;
@@ -451,7 +473,7 @@ impl LbvhFlat {
         // codes and leaf payload into that sorted order (the pre-gather the GPU build/
         // aggregate/flatten stages all consume; leaf `k` → `sorted_pos[k]`).
         let order = reference_sort(&codes);
-        let sorted_codes: Vec<u32> = order.iter().map(|&i| codes[i as usize]).collect();
+        let sorted_codes: Vec<u64> = order.iter().map(|&i| codes[i as usize]).collect();
         let sorted_pos: Vec<DVec3> = order.iter().map(|&i| pos[i as usize]).collect();
         let sorted_mass: Vec<f64> = order.iter().map(|&i| mass[i as usize]).collect();
 
@@ -686,7 +708,8 @@ impl ForceSolver for Lbvh {
 mod morton_tests {
     //! Unit tests for the Morton primitives (private; the physics/structural gates
     //! live in `solvers/tests/lbvh.rs`). Hand-checkable bit spreading + monotonicity.
-    use super::{expand10, morton3, MORTON_BITS};
+    use super::{expand10, morton3, morton_key, reference_morton, MORTON_BITS};
+    use galaxy_core::DVec3;
 
     #[test]
     fn expand10_spreads_bits_by_three() {
@@ -714,14 +737,98 @@ mod morton_tests {
     fn morton3_is_monotone_along_a_single_axis() {
         // With the other two lanes fixed at 0, increasing one lane must not decrease
         // the code (the space-filling curve is order-preserving along an axis).
-        let max = 1u32 << MORTON_BITS;
         let mut prev = 0;
-        for x in 0..max {
+        for x in 0..1024u32 {
             let c = morton3(x, 0, 0);
             if x > 0 {
                 assert!(c > prev, "morton3 not monotone in x at {x}");
             }
             prev = c;
         }
+    }
+
+    /// Brute-force 60-bit interleave: bit `3k + a` of the result is bit `k` of lane `a`.
+    fn interleave60(l: [u32; 3]) -> u64 {
+        let mut c = 0u64;
+        for k in 0..20 {
+            for (a, &lane) in l.iter().enumerate() {
+                c |= (((lane >> k) & 1) as u64) << (3 * k + a);
+            }
+        }
+        c
+    }
+
+    /// LCG in [0, 1).
+    fn lcg(seed: u64) -> impl FnMut() -> f64 {
+        let mut s = seed | 1;
+        move || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((s >> 11) as f64) / ((1u64 << 53) as f64)
+        }
+    }
+
+    #[test]
+    fn morton_key_is_the_60bit_interleave_split_into_two_30bit_words() {
+        let mut next = lcg(0x60B17);
+        let lane = |x: f64| ((x * (1u64 << MORTON_BITS) as f64) as u32).min((1 << MORTON_BITS) - 1);
+        let mut pairs = Vec::new();
+        for _ in 0..20_000 {
+            let l = [lane(next()), lane(next()), lane(next())];
+            let true60 = interleave60(l);
+            let key = morton_key(l);
+            assert_eq!(key >> 32, true60 >> 30, "high word = bits 30..60 of {l:?}");
+            assert_eq!(
+                key & 0xFFFF_FFFF,
+                true60 & 0x3FFF_FFFF,
+                "low word = bits 0..30"
+            );
+            pairs.push((key, true60));
+        }
+        // Same order as the true 60-bit code.
+        pairs.sort_unstable();
+        assert!(
+            pairs.windows(2).all(|w| w[0].1 <= w[1].1),
+            "key order == 60-bit order"
+        );
+        // Corners.
+        assert_eq!(morton_key([0, 0, 0]), 0);
+        let top = (1 << MORTON_BITS) - 1;
+        assert_eq!(
+            morton_key([top, top, top]),
+            (0x3FFF_FFFFu64 << 32) | 0x3FFF_FFFF
+        );
+    }
+
+    /// The G1c motivation as a gate: a Hernquist cusp (scale 0.5) plus ONE particle at
+    /// r ≈ 440 — the S3c snapshot shape, where 30-bit keys left 95 % of particles sharing a
+    /// code. With 20-bit lanes almost every particle has its own cell.
+    #[test]
+    fn reference_morton_resolves_a_cusp_with_a_far_outlier() {
+        let mut next = lcg(0xC05B);
+        let n = 50_000;
+        let mut pos: Vec<DVec3> = (0..n - 1)
+            .map(|_| {
+                let s = (next() * 0.95).sqrt();
+                let r = 0.5 * s / (1.0 - s);
+                let ct = 2.0 * next() - 1.0;
+                let st = (1.0 - ct * ct).sqrt();
+                let ph = std::f64::consts::TAU * next();
+                DVec3::new(r * st * ph.cos(), r * st * ph.sin(), r * ct)
+            })
+            .collect();
+        pos.push(DVec3::new(440.0, -12.0, 3.0));
+        let m = reference_morton(&pos);
+        assert!(m.lanes.iter().flatten().all(|&l| l < 1 << MORTON_BITS));
+        let mut c = m.codes.clone();
+        c.sort_unstable();
+        c.dedup();
+        let shared = 1.0 - c.len() as f64 / n as f64;
+        assert!(
+            shared < 0.01,
+            "{:.2} % of particles share a Morton key",
+            100.0 * shared
+        );
     }
 }

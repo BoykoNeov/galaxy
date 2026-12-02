@@ -71,7 +71,7 @@ fn masses(seed: u64, n: usize) -> Vec<f64> {
 /// the exact pipeline prefix (`reference_morton` → `reference_sort` → gather) the GPU
 /// sort produces before the build/aggregate/flatten stages. `order[k]` is the original
 /// index of the k-th sorted leaf (what the flatten writes into `leaf_bodies`).
-fn sorted_inputs(pos: &[DVec3], mass: &[f64]) -> (Vec<u32>, Vec<DVec3>, Vec<f64>, Vec<u32>) {
+fn sorted_inputs(pos: &[DVec3], mass: &[f64]) -> (Vec<u64>, Vec<DVec3>, Vec<f64>, Vec<u32>) {
     let codes = reference_morton(pos).codes;
     let order = reference_sort(&codes);
     let sorted_codes = order.iter().map(|&i| codes[i as usize]).collect();
@@ -91,7 +91,7 @@ fn narrow(pos: &[DVec3]) -> Vec<DVec3> {
 /// The f64 reference flat form over the SAME f32-narrowed leaves the GPU flattens —
 /// staged exactly as `LbvhFlat::build` (karras → aggregate → flatten).
 fn reference(
-    sorted_codes: &[u32],
+    sorted_codes: &[u64],
     sorted_pos: &[DVec3],
     sorted_mass: &[f64],
     order: &[u32],
@@ -270,7 +270,7 @@ fn gpu_flatten_matches_reference() {
 #[test]
 fn gpu_flatten_monotone_chain() {
     let n = 2048;
-    let sc: Vec<u32> = (0..n as u32).collect();
+    let sc: Vec<u64> = (0..n as u64).collect();
     let pos = cloud(0xC0FFEE, n, 4.0, DVec3::ZERO);
     let mass = masses(0xBEE, n);
     // Codes are already sorted & distinct; order is identity (no gather permutation).
@@ -287,12 +287,12 @@ fn gpu_flatten_monotone_chain() {
     assert_eq!(visited, (0..n as u32).collect::<Vec<_>>());
 }
 
-/// All-equal codes — every node on the `32 + clz` position tie-break (fully left-leaning
+/// All-equal codes — every node on the `64 + clz` position tie-break (fully left-leaning
 /// tie tree): a different deep degeneracy from the monotone chain.
 #[test]
 fn gpu_flatten_all_equal_codes() {
     let n = 1500;
-    let sc = vec![42u32; n];
+    let sc = vec![42u64; n];
     let pos = cloud(0x5A, n, 2.0, DVec3::ZERO);
     let mass = masses(0x5B, n);
     let order: Vec<u32> = (0..n as u32).collect();

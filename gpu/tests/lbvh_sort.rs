@@ -36,24 +36,23 @@ fn cloud(seed: u64, n: usize, r: f64, center: DVec3) -> Vec<DVec3> {
         .collect()
 }
 
-/// Deterministic pseudo-random `u32` codes in `[0, 2^30)` (the 30-bit Morton range), for
-/// synthetic-code tests that don't go through positions.
-fn random_codes(seed: u64, n: usize) -> Vec<u32> {
+/// Deterministic pseudo-random keys in the 60-bit Morton key space (two 30-bit words, see
+/// `galaxy_solvers::morton_key`), for synthetic-code tests that don't go through positions.
+fn random_codes(seed: u64, n: usize) -> Vec<u64> {
     let mut state = seed | 1;
-    (0..n)
-        .map(|_| {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((state >> 33) as u32) & ((1u32 << 30) - 1)
-        })
-        .collect()
+    let mut word = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 34) & ((1u64 << 30) - 1)
+    };
+    (0..n).map(|_| (word() << 32) | word()).collect()
 }
 
 /// The core gate: the GPU sort of `codes` must equal the CPU reference bit-for-bit, be a
 /// genuine permutation of `0..n`, and yield a non-decreasing sorted-key array consistent
 /// with the permutation.
-fn assert_matches_reference(codes: &[u32]) {
+fn assert_matches_reference(codes: &[u64]) {
     let out = sorter().sort(codes);
     let expected = reference_sort(codes);
 
@@ -98,7 +97,7 @@ fn gpu_sort_matches_reference_on_morton_codes() {
     }
 }
 
-/// Uniformly random 30-bit codes (denser tail than clustered positions) also match.
+/// Uniformly random 60-bit keys (denser tail than clustered positions) also match.
 #[test]
 fn gpu_sort_matches_reference_on_random_codes() {
     for seed in [2u64, 99, 12345] {
@@ -115,7 +114,7 @@ fn gpu_sort_matches_reference_on_random_codes() {
 /// index, exactly as the reference does. Directly exercises stable scatter.
 #[test]
 fn gpu_sort_breaks_ties_by_ascending_index() {
-    let codes: Vec<u32> = (0..5000u32).map(|i| i % 4).collect();
+    let codes: Vec<u64> = (0..5000u64).map(|i| i % 4).collect();
     assert_matches_reference(&codes);
 
     // Spot-check the invariant directly: equal codes appear in ascending index order.
@@ -136,20 +135,30 @@ fn gpu_sort_breaks_ties_by_ascending_index() {
 /// (`shift = 0`). A failure here localizes to that pass.
 #[test]
 fn gpu_sort_localizes_to_low_byte_pass() {
-    const HIGH: u32 = 0x00ab_cd00; // fixed above bit 8
-    let codes: Vec<u32> = (0..4096u32)
+    const HIGH: u64 = 0x0abc_dead_00ab_cd00 & 0x3fff_ffff_3fff_ffff; // fixed above bit 8
+    let codes: Vec<u64> = (0..4096u64)
         .map(|i| HIGH | ((i.wrapping_mul(37)) & 0xff))
         .collect();
     assert_matches_reference(&codes);
 }
 
-/// Codes that differ ONLY in bits 24–29 (the top of a 30-bit code) — the ordering is decided
-/// by radix pass 4 (`shift = 24`), with heavy ties in the lower passes. Localizes pass 4 and
-/// the interaction of a late pass with the tie-break.
+/// Codes that differ ONLY in bits 24–29 (the top of the low key word) — the ordering is
+/// decided by radix pass 4 (`shift = 24`), with heavy ties in the other passes. Localizes
+/// pass 4 and the interaction of a late low-word pass with the tie-break.
 #[test]
 fn gpu_sort_localizes_to_high_byte_pass() {
-    // 6 significant bits (0..63) placed at bit 24; low 24 bits identical across all codes.
-    let codes: Vec<u32> = (0..4096u32).map(|i| (i % 64) << 24).collect();
+    // 6 significant bits (0..63) placed at bit 24; all other bits identical across codes.
+    let codes: Vec<u64> = (0..4096u64).map(|i| (i % 64) << 24).collect();
+    assert_matches_reference(&codes);
+}
+
+/// Codes that differ ONLY in the high key word (bits 56–61, the last radix pass), with every
+/// low-word pass a full tie — localizes the word switch (`shift >= 32` reads the high word).
+#[test]
+fn gpu_sort_localizes_to_high_word_pass() {
+    let codes: Vec<u64> = (0..4096u64)
+        .map(|i| ((i * 13 % 64) << 56) | 0x1234_5678)
+        .collect();
     assert_matches_reference(&codes);
 }
 
@@ -180,7 +189,7 @@ fn gpu_sort_is_bit_deterministic() {
 /// Already-ascending distinct codes ⇒ identity permutation.
 #[test]
 fn gpu_sort_already_sorted_is_identity() {
-    let codes: Vec<u32> = (0..3000u32).collect();
+    let codes: Vec<u64> = (0..3000u64).collect();
     let out = sorter().sort(&codes);
     let identity: Vec<u32> = (0..3000u32).collect();
     assert_eq!(out.order, identity, "sorted input ⇒ identity order");
@@ -190,20 +199,20 @@ fn gpu_sort_already_sorted_is_identity() {
 /// Strictly descending codes ⇒ fully reversed permutation.
 #[test]
 fn gpu_sort_reverse_sorted() {
-    let codes: Vec<u32> = (0..3000u32).rev().collect();
+    let codes: Vec<u64> = (0..3000u64).rev().collect();
     assert_matches_reference(&codes);
 }
 
 /// All-equal codes ⇒ identity permutation (stability preserves input order under total tie).
 #[test]
 fn gpu_sort_all_equal_is_identity() {
-    let codes = vec![42u32; 2048];
+    let codes = vec![42u64; 2048];
     let out = sorter().sort(&codes);
     let identity: Vec<u32> = (0..2048u32).collect();
     assert_eq!(out.order, identity, "all-equal codes ⇒ identity order");
 }
 
-/// Large N exercises the serial scatter under load and all four radix passes (full 30-bit
+/// Large N exercises the serial scatter under load and all eight radix passes (full key
 /// range). Kept at 2^16 to stay well under the GPU driver watchdog.
 #[test]
 fn gpu_sort_large_n() {

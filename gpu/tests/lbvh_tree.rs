@@ -7,7 +7,7 @@
 //! * **Topology is pure integer ⇒ bit-exact.** Given the same `sorted_codes`, the GPU
 //!   `(left, right, parent)` must equal `reference_karras` bit-for-bit — the load-bearing
 //!   gate, like the M4d sort. The **all-equal-codes** case is the sharpest: it forces
-//!   every node onto the `32 + clz(a^b)` position tie-break, where a `u32` (instead of
+//!   every node onto the `64 + clz(a^b)` position tie-break, where a `u32` (instead of
 //!   signed `i32`) port of the δ search — the #1 silent-corruption risk — goes wrong.
 //! * **Aggregation is f32 ⇒ split gate.** AABB `min`/`max` folds never round and are
 //!   order-independent, so they are **bit-exact** vs the f64 reference run over the same
@@ -59,7 +59,7 @@ fn masses(seed: u64, n: usize) -> Vec<f64> {
 /// Gather positions/masses/codes into Morton-sorted order — the exact pipeline prefix
 /// (`reference_morton` → `reference_sort` → gather) the GPU sort produces before this
 /// stage. Returns `(sorted_codes, sorted_pos, sorted_mass)`.
-fn sorted_inputs(pos: &[DVec3], mass: &[f64]) -> (Vec<u32>, Vec<DVec3>, Vec<f64>) {
+fn sorted_inputs(pos: &[DVec3], mass: &[f64]) -> (Vec<u64>, Vec<DVec3>, Vec<f64>) {
     let codes = reference_morton(pos).codes;
     let order = reference_sort(&codes);
     let sorted_codes = order.iter().map(|&i| codes[i as usize]).collect();
@@ -82,7 +82,7 @@ fn narrow(pos: &[DVec3]) -> Vec<DVec3> {
 
 /// Feed `sorted_codes` (with throwaway positions/masses) and assert the GPU topology
 /// matches `reference_karras` bit-for-bit and is structurally well-formed.
-fn assert_topology(sorted_codes: &[u32]) {
+fn assert_topology(sorted_codes: &[u64]) {
     let n = sorted_codes.len();
     // Any leaf payload works for a topology check; use a cheap deterministic one.
     let pos: Vec<DVec3> = (0..n).map(|i| DVec3::splat(i as f64)).collect();
@@ -116,13 +116,13 @@ fn gpu_tree_topology_matches_reference_on_morton_codes() {
     }
 }
 
-/// **All-equal codes** — every internal node falls onto the `32 + clz(a^b)` sorted-
+/// **All-equal codes** — every internal node falls onto the `64 + clz(a^b)` sorted-
 /// position tie-break. This is the case that exposes a `u32`-instead-of-`i32` δ search
 /// (where the out-of-range −1 sentinel becomes `0xFFFFFFFF` and wins every comparison)
 /// or a `countLeadingZeros(0u) != 32u` mismatch. Builds a fully left-leaning tie tree.
 #[test]
 fn gpu_tree_topology_all_equal_codes() {
-    let sorted_codes = vec![42u32; 4096];
+    let sorted_codes = vec![42u64; 4096];
     assert_topology(&sorted_codes);
 }
 
@@ -130,7 +130,18 @@ fn gpu_tree_topology_all_equal_codes() {
 /// code splits with position tie-breaks within each block.
 #[test]
 fn gpu_tree_topology_heavy_duplicates() {
-    let sorted_codes: Vec<u32> = (0..5000u32).map(|i| i / 500).collect();
+    let sorted_codes: Vec<u64> = (0..5000u64).map(|i| i / 500).collect();
+    assert_topology(&sorted_codes);
+}
+
+/// Keys that split in **both** words of the two-word 60-bit key (blocks differing in the
+/// high word, distinct low words inside each block) — the δ search must take `clz(high)`
+/// across blocks and `32 + clz(low)` within them.
+#[test]
+fn gpu_tree_topology_splits_across_both_key_words() {
+    let sorted_codes: Vec<u64> = (0..6000u64)
+        .map(|i| ((i / 64) << 32) | ((i % 64) * 3))
+        .collect();
     assert_topology(&sorted_codes);
 }
 
@@ -138,11 +149,11 @@ fn gpu_tree_topology_heavy_duplicates() {
 /// (right-leaning) split pattern, exercising the range/split search at full depth.
 #[test]
 fn gpu_tree_topology_monotone_chain() {
-    let sorted_codes: Vec<u32> = (0..4096u32).collect();
+    let sorted_codes: Vec<u64> = (0..4096u64).collect();
     assert_topology(&sorted_codes);
 }
 
-/// Large N exercises the tree-build kernel across many workgroups (full 30-bit range).
+/// Large N exercises the tree-build kernel across many workgroups (full key range).
 /// Kept at 2^16 to stay well under the GPU driver watchdog.
 #[test]
 fn gpu_tree_topology_large_n() {
@@ -215,7 +226,7 @@ fn assert_full(pos: &[DVec3], mass: &[f64], r: f64) {
 /// Like [`assert_full`] but with the sorted codes supplied directly — lets a test drive
 /// a chosen *topology* (e.g. a degenerate monotone chain) with arbitrary leaf payload,
 /// since [`reference_aggregate`] folds `(tree, pos, mass)` independently of the codes.
-fn assert_full_with_codes(sorted_codes: &[u32], sorted_pos: &[DVec3], sorted_mass: &[f64], r: f64) {
+fn assert_full_with_codes(sorted_codes: &[u64], sorted_pos: &[DVec3], sorted_mass: &[f64], r: f64) {
     let n = sorted_codes.len();
     let gpu = builder().build(sorted_codes, sorted_pos, sorted_mass);
     let refr: KarrasTree = reference_karras(sorted_codes);
@@ -320,7 +331,7 @@ fn gpu_tree_aggregation_coincident() {
 #[test]
 fn gpu_tree_aggregation_monotone_chain() {
     let n = 2048;
-    let sorted_codes: Vec<u32> = (0..n as u32).collect();
+    let sorted_codes: Vec<u64> = (0..n as u64).collect();
     let pos = cloud(0xC0FFEE, n, 4.0, DVec3::ZERO);
     let mass = masses(0xBEE, n);
     assert_full_with_codes(&sorted_codes, &pos, &mass, 4.0);

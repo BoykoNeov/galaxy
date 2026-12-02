@@ -764,7 +764,7 @@ Readings fixed in advance:
 
 ---
 
-## S3b + S3c — the picture pass and the bulge + gas run, side by side (planned 2026-11-28, NOT yet run)
+## S3b + S3c — the picture pass and the bulge + gas run, side by side (planned 2026-11-28; both RUN — S3c full run finished 2026-12-02, results under "Step 2 result")
 
 **Ask (2026-11-28).** The user picked both next steps offered after `sf48`: (1) a
 picture pass on the `sf48` data, to make the gas arms and young stars visible in the
@@ -1026,6 +1026,45 @@ Output goes to `W:\temp\claude\spiral-gas\bulgegas\probe\`. Lines fixed now:
   - **Line 3 clearly below the control:** gas damps the arms. Report this before
     any preset.
   - **Line 1 fails:** expected (above). The threshold-tune step is next.
+
+**Step 2 result (finished 2026-12-02 05:42): all four lines FAIL; line 3 below the
+control.**
+- **Cost:** 70602 real steps for 2400 nominal (29.4×; the probe 14.3×), **46244 s =
+  12.8 h**. The mid-run projection had climbed to 21 h; it came down at the end. 61
+  snapshots + 481 frames + movie in `W:\temp\claude\spiral-gas\bulgegas\full\`.
+- Gate output: `W:\temp\claude\spiral-gas\bulgegas\gate_full.txt` and
+  `gate_bulge120k.txt` (same script, same session). Note the script takes the
+  **snapshot folder**, not the run folder (`...\full\snapshots`).
+- **Line 1 (young stars on the arms): 57.7%** over 41 counted snapshots (line 65%;
+  `sf48` 60.5%). Expected fail. Near the 50% of a uniform spread: young stars now form
+  across the disk (≈ 850 alive at once at t ≈ 5–12, vs < 100 in `sf48`), but not
+  preferentially on the arms.
+- **Line 2 (star formation keeps going): FAIL both parts.** 12.8% of formed mass
+  forms after t = 24 (line 25%; `sf48` 31.4%); gas left at the end 26.4% (line 30%;
+  `sf48` 62.8%). The bulge galaxy turns gas into stars fast early (51% gone by t = 13)
+  and then runs low. 5889 stars formed.
+- **Line 3 (old-star arms): clearly BELOW the control.** At the times both runs have
+  (t = 0, 4, …, 48; 13 checks) the gas run shows arms at 4/13, `bulge_120k` at 7/13.
+  Over all its own snapshots the gas run has arms at 21/61 (34%), all between t = 6
+  and t = 30 plus one at t = 40.8; the control 16/25 (64%), through t = 44. Per the
+  reading fixed above: **gas damps the bulge galaxy's arms** (one realization,
+  15% lighter star disk).
+- **Unplanned observation — the bar.** The control's bar grows to A/floor 26.8 at
+  t = 48; the gas run's stays at ≤ 10 throughout (≤ 5 after t = 36). Gas + bulge
+  suppresses the bar that S0b/S0c could not. Not a gate line; worth an H-entry if
+  it holds up.
+
+**S3d first look (2026-12-02):** d25 moved onto this data —
+`W:\temp\claude\spiral-gas\look\bd25.toml` (4-entry palette: halo black, disk
+d25 × 0.25, bulge `[1.0, 0.8, 0.55]` undimmed, gas-born blue; `sf_progenitors = [3]`;
+emissivity 2000) and `bd25b30.toml` (same + `[look.age] boost = 30, tau = 4`). Sheets:
+`look\sheet_bd25.png`, `look\sheet_bd25b30.png` (left column = `sf48` d25; the
+right "gas" column is `sf48`'s gas, not this run's).
+- The undimmed bulge is a large white core: 0.19–0.22% of pixels at 255 (d25 on
+  `sf48`: ≤ 0.005%). Blue/red of lit pixels 1.01–1.03 (d25 on `sf48`: 1.13).
+- **The young-star boost is visible on this data** (it was not on `sf48`): bright
+  blue-white knots along the arms at t = 16 and 24. Exposure re-check and a dimmer
+  bulge are the open knobs. The user judges.
 
 ### S3d — where the two tracks meet: the final render (after both)
 

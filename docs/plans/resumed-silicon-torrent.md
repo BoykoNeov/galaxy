@@ -1,6 +1,6 @@
 # resumed-silicon-torrent — resume a stopped run, then make the long runs fast on the GPU
 
-**Status: G1a–G1c DONE (2026-12-02); G1d measured; R parked; G2–G4 not started.** Written at the user's request while the
+**Status: G1a–G1c DONE (2026-12-02); G1d measured; G1e (watchdog-safe GPU run commands) DONE; R parked; G2–G4 not started.** Written at the user's request while the
 S3c bulge + gas full run (`unfurling-argent-arms.md`, "S3b + S3c") was projecting ~18–21 h
 on the CPU with the RTX 5090 at 2 % use. Order: **R first** (small, protects every long
 run that follows), **then G** (large, measurement-gated). Neither starts while the S3c
@@ -201,13 +201,15 @@ timed to completion in polite mode:
 (GPU gas = whole step − gravity-only step; G1 did not touch the gas kernels.) The GPU gas is
 now 81 % of a GPU step and ~3.5× *slower* than the CPU's gas on 2.9k particles — G2 is the
 next lever, not more gravity work. Still open:
-- **Full-speed `step_many` is NOT watchdog-safe for GPU gas runs at this N** (G1b): it
-  submits up to 64 steps at once (`MAX_BATCH`), and a gas + gravity step is ~104 ms, so one
-  submit can hold ~6.6 s of GPU work — over Windows' ~2 s driver-reset (TDR) limit. The
-  xtask GPU gas commands call it without polite mode (`xtask/src/simulate.rs`, the
-  `step_many(plan.dt, plan.n_steps)` loops). Polite mode sizes chunks from measured time and
-  is safe; the fix for full speed (time-capped batches) changes the M4k submit-count gate, so
-  it is a user decision.
+- ~~**Full-speed `step_many` is NOT watchdog-safe for GPU gas runs at this N** (G1b)~~ —
+  **fixed for the run commands (G1e, 2026-12-02, user pick "option A")**: one full-speed submit
+  could hold 64 × ~104 ms ≈ 6.6 s of GPU work, over Windows' ~2 s driver-reset (TDR) limit. The
+  xtask GPU gas commands now set `PoliteConfig::watchdog_safe()` (chunks sized from measured GPU
+  time to 250 ms, no pause); the stepper default and the M4k submit gate are unchanged. Gate 12
+  checks the chunk-size rule on fixed timings (1 ms/step → 64, 104 ms/step → 2, 300 ms/step → 1);
+  small runs keep 64-step submits (xtask GPU run tests same wall time). Still open: the ignored
+  bench in `xtask/src/main.rs` steps full speed (not a run command); a single step ≳ 2 s cannot
+  be chunked; a per-step cost jump > 8× between chunks could still overshoot.
 - **Fixed per-step overhead** ~12–17 ms even on small/uniform inputs: 24 sort dispatches plus
   2 × 96 level dispatches, each its own compute pass. Candidates: skip all-zero high digits,
   bound the level loop by the actual max δ, fewer passes.

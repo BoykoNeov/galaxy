@@ -1308,9 +1308,23 @@ impl Default for PoliteConfig {
 
 impl PoliteConfig {
     /// Chunking for the long-run commands: keeps every submit well under the Windows GPU
-    /// watchdog (TDR, ~2 s), at close to full speed. Not a give-way mode.
+    /// watchdog (TDR, ~2 s), at close to full speed. **Not a give-way mode** — that is
+    /// [`Default`], which stays opt-in.
+    ///
+    /// Why these numbers (G1e, 2026-12-02): full-speed [`step_many`](GpuResidentLeapfrog::step_many)
+    /// puts up to [`MAX_BATCH`](GpuResidentLeapfrog::MAX_BATCH) steps in one submit, which on the
+    /// S3c galaxy with gas (~104 ms/step) is ~6.6 s — past the TDR. Here each chunk is sized from
+    /// the previous chunk's measured GPU time, so a per-step cost jump of ×J between chunks
+    /// overshoots the budget by ×J; a 250 ms budget still clears 2 s for an 8× jump. No pause:
+    /// the wait for each chunk to finish already ends the back-to-back queue, and at small N the
+    /// chunk grows back to `MAX_BATCH`, so small runs keep today's batching. The hard limit no
+    /// chunking can fix: a single step that itself takes ≳ 2 s.
     pub fn watchdog_safe() -> Self {
-        todo!("G1d: watchdog-safe chunking")
+        PoliteConfig {
+            busy_budget: std::time::Duration::from_millis(250),
+            pause: std::time::Duration::ZERO,
+            fixed_chunk: None,
+        }
     }
 
     /// The adaptive chunk-size rule: after a chunk of `chunk` steps took `busy` (submit → GPU
@@ -1318,8 +1332,13 @@ impl PoliteConfig {
     /// [`busy_budget`](Self::busy_budget) at the measured per-step cost, within
     /// `1..=`[`MAX_BATCH`](GpuResidentLeapfrog::MAX_BATCH).
     pub fn adapted_chunk(&self, busy: std::time::Duration, chunk: u64) -> u64 {
-        let _ = (busy, chunk);
-        todo!("G1e: pure chunk-size rule")
+        let per_step = busy.as_secs_f64() / chunk.max(1) as f64;
+        if per_step <= 0.0 {
+            // Too fast to measure: nothing argues for a smaller submit than full batching.
+            return GpuResidentLeapfrog::MAX_BATCH;
+        }
+        let fit = (self.busy_budget.as_secs_f64() / per_step).floor() as u64;
+        fit.clamp(1, GpuResidentLeapfrog::MAX_BATCH)
     }
 }
 
@@ -1355,7 +1374,8 @@ impl GpuResidentLeapfrog {
     /// budget above ~100k particles on a diffuse cluster (≈ 0.6 s at 131k, 5.6 s at 1M) and far
     /// sooner on a concentrated one (≈ 2.6 s at 65k) — past the ~2 s TDR. Until full-speed batching
     /// is time-capped, long large-N runs should use [`set_polite`](Self::set_polite), whose
-    /// chunks are sized from measured GPU time.
+    /// chunks are sized from measured GPU time — the xtask GPU gas run commands do, with
+    /// [`PoliteConfig::watchdog_safe`] (G1e).
     pub const MAX_BATCH: u64 = 64;
 
     /// Bring up the resident compute device + every pipeline (the shared [`FusedCore`] build/
@@ -1517,11 +1537,7 @@ impl GpuResidentLeapfrog {
             st.busy += busy;
             st.max_chunk_busy = st.max_chunk_busy.max(busy);
             if cfg.fixed_chunk.is_none() {
-                let per_step = busy.as_secs_f64() / chunk as f64;
-                if per_step > 0.0 {
-                    let next = (cfg.busy_budget.as_secs_f64() / per_step).floor() as u64;
-                    self.polite_chunk = next.clamp(1, Self::MAX_BATCH);
-                }
+                self.polite_chunk = cfg.adapted_chunk(busy, chunk);
             }
 
             let p0 = std::time::Instant::now();

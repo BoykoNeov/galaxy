@@ -16,7 +16,7 @@
 use std::path::Path;
 
 use galaxy_core::{LeapfrogKdk, LeapfrogKdkThermal, State, StaticBackground};
-use galaxy_gpu::GpuResidentLeapfrog;
+use galaxy_gpu::{GpuResidentLeapfrog, PoliteConfig};
 use galaxy_ic::RigidHalo;
 use galaxy_io::Header;
 use galaxy_sim::{
@@ -459,6 +459,8 @@ fn simulate_gas_gpu(
 
     let mut stepper =
         GpuResidentLeapfrog::new_with_sph(G, cfg.softening, THETA, hydro, density_cfg)?;
+    // Keep every submit under the GPU watchdog (G1e); survives the per-interval re-uploads.
+    stepper.set_polite(Some(PoliteConfig::watchdog_safe()));
     stepper.upload(state);
 
     // Fail-loud t=0 CFL check, mirroring the CPU path's `CflGuard`: reject an over-large
@@ -577,6 +579,8 @@ pub fn simulate_gas_gpu_adaptive(
 
     let mut stepper =
         GpuResidentLeapfrog::new_with_sph(G, adaptive.softening, THETA, hydro, density_cfg)?;
+    // Keep every submit under the GPU watchdog (G1e); survives the per-interval re-uploads.
+    stepper.set_polite(Some(PoliteConfig::watchdog_safe()));
     stepper.upload(state);
 
     // Raw CFL limit (c_cfl = 1; the Courant number lives in `plan_block`, the same

@@ -953,6 +953,16 @@ late-time positions — N-body is chaotic).
       gas + gravity step on the same t = 24 snapshot is 103.5 ms (CPU ~600 ms, 5.8×): GPU gas,
       84 ms of it, is now the bottleneck (plan G2). ⚠ Unpolite `step_many` submits up to 64
       steps, ~6.6 s of GPU work at this N — over the ~2 s Windows driver-reset limit.
+    - **Watchdog-safe run commands (G1e, 2026-12-02, user pick "option A").** The xtask GPU gas
+      run commands (`simulate_gas_gpu`, `simulate_gas_gpu_adaptive`) now step with
+      `PoliteConfig::watchdog_safe()`: chunk size adapted from measured GPU time to a 250 ms
+      budget (TDR/8, so an 8× per-step cost jump between chunks still clears 2 s), no pause.
+      Not a give-way mode; the stepper's default (full-speed `MAX_BATCH`) and the M4k submit
+      gate are unchanged. Gate 12 checks the chunk-size rule (`PoliteConfig::adapted_chunk`) on
+      fixed timings — 1 ms/step → 64, 104 ms/step → 2, 300 ms/step → 1 — not a live submit count,
+      which flaked on the shared test device; small runs keep today's batching (xtask GPU run
+      tests: same wall time before/after). Bit-identical
+      trajectory (gate 11). Limit: a single step that itself takes ≳ 2 s.
   - **Remaining M4+:** the still-untouched **PM / TreePM / gas (SPH) / cosmology** (Friedmann
     Background + periodic solver + IC pipeline). M4i/M4j/M4k keep the *leapfrog + LBVH* path
     resident and throughput-tuned; extending residency to those solvers/integrators is future work.

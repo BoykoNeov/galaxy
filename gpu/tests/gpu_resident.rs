@@ -548,7 +548,7 @@ fn polite_fixed_chunk_submits_and_stats() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Gate 12 — watchdog-safe chunking for the run commands (G1d).
+// Gate 12 — watchdog-safe chunking for the run commands (G1e).
 // ---------------------------------------------------------------------------------------------
 
 /// The Windows GPU watchdog (TDR) resets the driver when one submit runs past ~2 s.
@@ -562,7 +562,10 @@ const TDR: std::time::Duration = std::time::Duration::from_secs(2);
 #[test]
 fn watchdog_safe_chunking_bounds() {
     let cfg = PoliteConfig::watchdog_safe();
-    assert_eq!(cfg.fixed_chunk, None, "chunk size must adapt to measured GPU time");
+    assert_eq!(
+        cfg.fixed_chunk, None,
+        "chunk size must adapt to measured GPU time"
+    );
     assert!(
         cfg.busy_budget > std::time::Duration::ZERO && cfg.busy_budget <= TDR / 8,
         "budget {:?} must be in (0, TDR/8 = {:?}] to survive an 8× per-step cost jump",
@@ -577,27 +580,52 @@ fn watchdog_safe_chunking_bounds() {
     );
 }
 
-/// At small N one step costs well under budget/MAX_BATCH, so watchdog-safe chunking must grow
-/// back to full MAX_BATCH submits — small runs keep today's batching. After one warm-up call (the
-/// adaptive chunk starts at 1 step), 3·MAX_BATCH steps should take 3 submits; one extra is allowed
-/// for a timing hiccup (e.g. the user's video sharing the GPU), but not the ~3·MAX_BATCH/4 that
-/// the 4 ms give-way default would need.
+/// The chunk-size rule, fed fixed timings (no live GPU: a live submit count picks up wall-clock
+/// noise — on the shared test device the wait for a chunk also covers other tests' GPU work, so a
+/// live version of this check failed in the full suite). With the watchdog-safe budget:
+/// - 1 ms/step (a small run) → full `MAX_BATCH` submits, so small runs keep today's batching;
+/// - 104 ms/step (the S3c galaxy with gas, G1 measurement) → 2 steps ≈ 208 ms per submit;
+/// - 300 ms/step → 1 step (the floor: a step is never split);
+/// - an unmeasurably fast chunk (0 busy time) → `MAX_BATCH`, no divide-by-zero;
+/// - and whenever more than one step is packed, the predicted submit time stays within budget.
 #[test]
-fn watchdog_safe_chunking_keeps_full_batches_at_small_n() {
-    const N: usize = 256;
-    let mut res = resident();
-    res.set_polite(Some(PoliteConfig::watchdog_safe()));
-    res.upload(&cluster(37, N));
-    res.step_many(DT, 8); // warm-up: lets the adaptive chunk grow from its 1-step start
+fn watchdog_safe_chunk_size_rule() {
+    use std::time::Duration;
+    let cfg = PoliteConfig::watchdog_safe();
+    let max = GpuResidentLeapfrog::MAX_BATCH;
+    let ms = Duration::from_millis;
 
-    let k = 3 * GpuResidentLeapfrog::MAX_BATCH;
-    let before = res.submits();
-    res.step_many(DT, k);
-    let got = res.submits() - before;
-    assert!(
-        got <= 4,
-        "watchdog-safe chunking at N={N}: {k} steps took {got} submits, want ≈3 (full batches)"
+    assert_eq!(cfg.adapted_chunk(ms(64), 64), max, "1 ms/step → full batch");
+    assert_eq!(
+        cfg.adapted_chunk(ms(1), 1),
+        max,
+        "1 ms/step from a 1-step start"
     );
+    assert_eq!(cfg.adapted_chunk(ms(104), 1), 2, "104 ms/step → 2 steps");
+    assert_eq!(cfg.adapted_chunk(ms(208), 2), 2, "104 ms/step steady state");
+    assert_eq!(cfg.adapted_chunk(ms(300), 1), 1, "300 ms/step → 1 step");
+    assert_eq!(
+        cfg.adapted_chunk(ms(600), 2),
+        1,
+        "300 ms/step from 2 → 1 step"
+    );
+    assert_eq!(cfg.adapted_chunk(Duration::ZERO, 7), max, "zero busy time");
+
+    for per_step_us in [10u64, 900, 3_900, 4_000, 20_000, 104_000, 125_000, 249_000] {
+        let per_step = Duration::from_micros(per_step_us);
+        let next = cfg.adapted_chunk(per_step * 3, 3);
+        assert!(
+            (1..=max).contains(&next),
+            "{per_step:?}: chunk {next} out of range"
+        );
+        if next > 1 {
+            assert!(
+                per_step * next as u32 <= cfg.busy_budget,
+                "{per_step:?}/step × {next} exceeds the budget {:?}",
+                cfg.busy_budget
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -1312,6 +1312,15 @@ impl PoliteConfig {
     pub fn watchdog_safe() -> Self {
         todo!("G1d: watchdog-safe chunking")
     }
+
+    /// The adaptive chunk-size rule: after a chunk of `chunk` steps took `busy` (submit → GPU
+    /// completion), the next chunk's steps-per-submit — as many steps as fit in
+    /// [`busy_budget`](Self::busy_budget) at the measured per-step cost, within
+    /// `1..=`[`MAX_BATCH`](GpuResidentLeapfrog::MAX_BATCH).
+    pub fn adapted_chunk(&self, busy: std::time::Duration, chunk: u64) -> u64 {
+        let _ = (busy, chunk);
+        todo!("G1e: pure chunk-size rule")
+    }
 }
 
 /// What polite stepping did, accumulated since the last

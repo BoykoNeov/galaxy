@@ -116,3 +116,63 @@ What it says:
 Polite mode itself (`PoliteConfig` on `GpuResidentLeapfrog`): opt-in, bit-identical
 trajectory (gate 11), one small submit in flight, wait, 2 ms pause, chunks sized to
 ~4 ms of GPU work. Not yet wired into the xtask run commands.
+
+> **Correction (2026-12-02, G1 probe):** point 2's "~1000× off the uniform-cluster bench"
+> is WRONG. `bench_step_cost` (M4l) timed `step_many` without waiting for the GPU — it
+> measured how fast work is *queued*, not done. Timed honestly, a uniform ball at the same
+> N costs **251 ms/step**, not 0.1–0.4 ms. The galaxy is only ~2× worse than uniform, and
+> both are slow. See G1 below.
+
+### G1 — diagnosis (2026-12-02), measured per stage
+
+Instrument: throwaway probe (`W:\temp\claude\g1-probe`, not in the repo) timing each
+LBVH build stage synchronously (submit + readback, so real GPU time) on the S3c t = 24
+snapshot (137,612 particles) and on a uniform ball of the same N.
+
+| per gravity eval, 137k        | galaxy | galaxy, r < 5 only | uniform ball |
+|-------------------------------|--------|--------------------|--------------|
+| bbox + Morton codes           | 1 ms   | 1 ms               | 1 ms         |
+| sort (single GPU thread)      | 74 ms  | 72 ms              | 74 ms        |
+| Karras build + aggregate (aggregate single-thread) | 109 ms | 107 ms | 109 ms |
+| flatten structure (single thread) | 72 ms | 73 ms          | 73 ms        |
+| traversal (+ upload)          | **284 ms** | 17.5 ms        | 11–14 ms     |
+| Morton codes shared with another particle | 95 % | 6 % | 0 %     |
+| tree depth max / mean         | 44 / 39 | 39 / 24           | 23 / 18      |
+| resident step, timed honestly | 523 ms | 254 ms             | 251 ms       |
+
+Two independent costs:
+1. **~250 ms of single-invocation build stages** (sort, aggregate, flatten structure —
+   written serial in M4d–M4f for unarguable correctness, named "scale refinement
+   deferred"). Shape-independent.
+2. **Traversal on the galaxy, 20× the uniform cost**, caused by Morton *resolution*: one
+   particle at r = 442 stretches the 1024³ grid to cells 0.47 wide (> the half-mass radius
+   0.74), so 95 % of particles share a code and the tie-break splits them by array index,
+   not space → overlapping boxes, near-direct-sum walks. Dropping the 2 % of particles
+   beyond r = 5 (box 100× smaller) brings traversal to 17.5 ms vs uniform 11.4 ms: the
+   concentration itself costs only ~1.5×. **Code resolution is the lever.**
+
+### G1 — steps
+
+- **G1a — parallel build stages, 30-bit codes unchanged.** Multi-workgroup stable LSD
+  radix sort (per-block histogram → scan → stable scatter with in-block rank);
+  level-synchronous aggregate and flatten keyed on each internal node's Karras prefix
+  length δ (a child's δ is strictly greater than its parent's, so processing δ high→low
+  folds children first and low→high assigns parents' DFS slots first; ≤ 64 levels for
+  30-bit codes + index tie-break). DFS slot arithmetic needs no subtree-size pass: an
+  internal node over leaves [lo, hi] has 2(hi−lo+1)−1 nodes, and leaf k's body slot is k.
+  New standalone `GpuLbvhParallel` (sort / build / build_flat) gated against the CPU
+  references: sort, topology and flatten structure **bit-exact**, AABB exact, com/mass at
+  the existing tolerance (a different shader may round differently). Edge cases: N not a
+  multiple of 256, N ≥ 2¹⁷, all codes equal across many workgroups (the stability trap),
+  monotone chain, ~95 %-shared galaxy-like codes. Then `FusedCore` switches to these
+  kernels; the serial kernels stay as reference-grade stages.
+- **G1b — honest `bench_step_cost`**: wait for completion inside the timed region; add a
+  concentrated case (cusp + far outlier) beside the uniform one. Correct DESIGN M4l
+  (its "MAX_BATCH = 64 safe to ≥1M" rested on the broken timing). Until steps are fast,
+  no non-polite `step_many` at S3c scale (64 × 0.5 s would trip the ~2 s driver watchdog).
+- **G1c — 60-bit Morton keys** (two 30-bit words: high and low 10 bits of 20-bit lanes),
+  CPU references and GPU together; δ ≤ 96 levels. Red test: a cusp + far-outlier cloud has
+  < 1 % shared codes.
+- **G1d — re-measure on the S3c snapshot** and report. Expectation: gravity tens of ms per
+  step, not the uniform ball's ~14 ms; then GPU gas (~95 ms/step at t = 24 in G0) is the
+  biggest cost, i.e. G2.

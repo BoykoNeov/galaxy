@@ -75,7 +75,7 @@ pub struct GpuLbvhFlat {
 
 impl GpuLbvhFlat {
     /// The empty (N=0) flat form.
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         GpuLbvhFlat {
             n: 0,
             center: Vec::new(),
@@ -183,7 +183,7 @@ fn flatten_structure() {
 /// Parallel geometry-gather pass: one invocation per DFS slot derives the flat node's
 /// `center`/`half`/`com`/`mass`/`delta` from the M4e aggregate at the slot's unified index
 /// (`slot_meta[d].w`). Race-free (each writes only its own slot); f32 (the tolerance gate).
-const GEOMETRY_SHADER: &str = r#"
+pub(crate) const GEOMETRY_SHADER: &str = r#"
 struct Params { n: u32, pad0: u32, pad1: u32, pad2: u32 };
 
 @group(0) @binding(0) var<uniform>             params:   Params;

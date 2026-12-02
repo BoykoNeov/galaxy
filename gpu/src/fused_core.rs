@@ -3,9 +3,11 @@
 //! [`crate::GpuResidentLeapfrog`] (M4i — state stays GPU-resident across steps).
 //!
 //! Everything the two paths share lives here: the wgpu device/queue, every pipeline and
-//! bind-group layout (all running the **same f32 WGSL** as the M4g reference chain — the
-//! `reduce`/`quantize`/`radix_pass`/`gather`/`build_tree`/`aggregate`/`flatten_structure`/
-//! geometry/traversal kernels), the lazily-sized storage buffers + bind groups
+//! bind-group layout (the M4g `reduce`/`quantize`/traversal kernels verbatim, the trivial
+//! `gather`/geometry kernels below, and — since G1a — the **parallel** sort / Karras /
+//! aggregate / flatten-structure kernels of [`crate::lbvh_parallel`], which replaced the
+//! single-invocation M4d/M4e/M4f stages and compute the same tree), the lazily-sized storage
+//! buffers + bind groups
 //! ([`FusedResources`]), and the [`encode_build_traverse`](FusedCore::encode_build_traverse) pass
 //! sequence. The only difference between the two wrappers is *how `bodies`/`idx_a`/`parent` get
 //! seeded* and *whether `accel` is read back*: the fused solver seeds them by host `write_buffer`
@@ -15,7 +17,9 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::lbvh_sort::{NUM_PASSES, RADIX_BITS};
+use crate::lbvh_parallel::{
+    sort_blocks, sort_params, ParallelKernels, SortParams, SORT_PASSES, WG as WG_PAR,
+};
 use crate::GpuError;
 
 /// Workgroup width for the wide (per-element) passes — matches the reused kernels
@@ -88,15 +92,6 @@ struct NParams {
     _pad: [u32; 3],
 }
 
-/// Uniform block for one radix pass: `n` + the pass's constant shift (`0/8/16/24`).
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct SortParams {
-    n: u32,
-    shift: u32,
-    _pad: [u32; 2],
-}
-
 /// Uniform block for the traversal — mirrors [`crate::gpu_lbvh`]'s `Params` (32 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -117,21 +112,21 @@ struct TraverseParams {
 /// stored here: each is bound once into the bind groups below, and a wgpu bind group retains its
 /// resources for its own lifetime, so those buffers live exactly as long as the bind groups that
 /// use them. Only the buffers a caller re-touches each force evaluation are kept —
-/// `bodies`/`idx_a`/`parent` (seeded), `counter` (cleared), `accel`+`readback` (the readback).
+/// `bodies`/`idx_a`/`parent` (seeded) and `accel`+`readback` (the readback).
 /// Growing rebuilds this whole struct, dropping the old bind groups (and with them the old
 /// intermediates), so there is no leak.
 pub(crate) struct FusedResources {
     pub(crate) bodies: wgpu::Buffer,
     pub(crate) idx_a: wgpu::Buffer,
     pub(crate) parent: wgpu::Buffer,
-    pub(crate) counter: wgpu::Buffer,
     pub(crate) accel: wgpu::Buffer,
     pub(crate) readback: wgpu::Buffer,
     morton_bg: wgpu::BindGroup,
-    sort_bgs: [wgpu::BindGroup; NUM_PASSES as usize],
+    sort_bgs: [wgpu::BindGroup; SORT_PASSES],
     gather_bg: wgpu::BindGroup,
     tree_bg: wgpu::BindGroup,
-    struct_bg: wgpu::BindGroup,
+    agg_bg: wgpu::BindGroup,
+    flat_bg: wgpu::BindGroup,
     geom_bg: wgpu::BindGroup,
     traverse_bg: wgpu::BindGroup,
     pub(crate) capacity: usize,
@@ -146,27 +141,23 @@ pub(crate) struct FusedCore {
     pub(crate) theta: f64,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
-    // Pipelines (built once). reduce/quantize = morton; radix = sort; build/aggregate = tree.
+    // Pipelines (built once). reduce/quantize = morton; sort/tree/aggregate/flatten-structure
+    // are the G1a parallel kernels in `par`.
     reduce_pl: wgpu::ComputePipeline,
     quantize_pl: wgpu::ComputePipeline,
-    radix_pl: wgpu::ComputePipeline,
     gather_pl: wgpu::ComputePipeline,
-    build_pl: wgpu::ComputePipeline,
-    aggregate_pl: wgpu::ComputePipeline,
-    structure_pl: wgpu::ComputePipeline,
     geometry_pl: wgpu::ComputePipeline,
     traverse_pl: wgpu::ComputePipeline,
     // Bind-group layouts (built once).
     morton_bgl: wgpu::BindGroupLayout,
-    sort_bgl: wgpu::BindGroupLayout,
     gather_bgl: wgpu::BindGroupLayout,
-    tree_bgl: wgpu::BindGroupLayout,
-    struct_bgl: wgpu::BindGroupLayout,
     geom_bgl: wgpu::BindGroupLayout,
     traverse_bgl: wgpu::BindGroupLayout,
     // Fixed-size uniform buffers (built once).
     n_params_buf: wgpu::Buffer,
-    sort_params_bufs: [wgpu::Buffer; NUM_PASSES as usize],
+    sort_params_bufs: [wgpu::Buffer; SORT_PASSES],
+    // The G1a parallel sort / Karras / aggregate / flatten kernels (+ their layouts).
+    par: ParallelKernels,
     traverse_params_buf: wgpu::Buffer,
     // Lazily-sized storage + bind groups.
     pub(crate) res: Option<FusedResources>,
@@ -213,8 +204,8 @@ impl FusedCore {
     /// Bring up the single fused compute device + every pipeline. Returns a typed [`GpuError`]
     /// (never panics) when no adapter is available.
     ///
-    /// Requests **no** device features (baseline storage-buffer compute); the widest bind group
-    /// (the tree build/aggregate) uses 8 storage buffers + 1 uniform, within the default
+    /// Requests **no** device features (baseline storage-buffer compute); the widest bind groups
+    /// (geometry, traversal) use ≤ 7 storage buffers + uniforms, within the default
     /// `maxStorageBuffersPerShaderStage` of 8 — so it does not narrow adapter support.
     pub(crate) fn new(g: f64, softening: f64, theta: f64) -> Result<Self, GpuError> {
         pollster::block_on(Self::new_async(g, softening, theta))
@@ -231,13 +222,7 @@ impl FusedCore {
             })
         };
         let morton_mod = module("fused-morton", crate::lbvh_morton::SHADER);
-        let sort_mod = module("fused-sort", crate::lbvh_sort::SHADER);
         let gather_mod = module("fused-gather", GATHER_SHADER);
-        let tree_mod = module("fused-tree", crate::lbvh_tree::SHADER);
-        let struct_mod = module(
-            "fused-flatten-structure",
-            crate::lbvh_flatten::STRUCTURE_SHADER,
-        );
         let geom_mod = module("fused-flatten-geometry", GEOMETRY_SHADER);
         let traverse_mod = module("fused-traverse", crate::gpu_lbvh::SHADER);
 
@@ -259,17 +244,6 @@ impl FusedCore {
                 uniform_entry(4),
             ],
         );
-        // sort: 0 uniform, 1 src_keys(r), 2 src_idx(r), 3 dst_keys(rw), 4 dst_idx(rw)
-        let sort_bgl = bgl(
-            "fused-sort-bgl",
-            &[
-                uniform_entry(0),
-                storage_entry(1, true),
-                storage_entry(2, true),
-                storage_entry(3, false),
-                storage_entry(4, false),
-            ],
-        );
         // gather: 0 uniform, 1 bodies(r), 2 order(r), 3 sorted_leaf(rw)
         let gather_bgl = bgl(
             "fused-gather-bgl",
@@ -278,37 +252,6 @@ impl FusedCore {
                 storage_entry(1, true),
                 storage_entry(2, true),
                 storage_entry(3, false),
-            ],
-        );
-        // tree: 0 uniform, 1 codes(r), 2 leaf(r), 3 children(rw), 4 parent(rw), 5 node_min(rw),
-        // 6 node_max(rw), 7 node_com(rw), 8 counter(rw)
-        let tree_bgl = bgl(
-            "fused-tree-bgl",
-            &[
-                uniform_entry(0),
-                storage_entry(1, true),
-                storage_entry(2, true),
-                storage_entry(3, false),
-                storage_entry(4, false),
-                storage_entry(5, false),
-                storage_entry(6, false),
-                storage_entry(7, false),
-                storage_entry(8, false),
-            ],
-        );
-        // flatten-structure: 0 uniform, 1 children(r), 2 parent(r), 3 order(r), 4 slot_meta(rw),
-        // 5 leaf_bodies(rw), 6 size(rw), 7 stack(rw)
-        let struct_bgl = bgl(
-            "fused-struct-bgl",
-            &[
-                uniform_entry(0),
-                storage_entry(1, true),
-                storage_entry(2, true),
-                storage_entry(3, true),
-                storage_entry(4, false),
-                storage_entry(5, false),
-                storage_entry(6, false),
-                storage_entry(7, false),
             ],
         );
         // geometry: 0 uniform, 1 slot_meta(r), 2 node_min(r), 3 node_max(r), 4 node_com(r),
@@ -363,16 +306,7 @@ impl FusedCore {
         };
         let reduce_pl = pipeline("fused-reduce", &morton_bgl, &morton_mod, "reduce");
         let quantize_pl = pipeline("fused-quantize", &morton_bgl, &morton_mod, "quantize");
-        let radix_pl = pipeline("fused-radix", &sort_bgl, &sort_mod, "radix_pass");
         let gather_pl = pipeline("fused-gather", &gather_bgl, &gather_mod, "gather");
-        let build_pl = pipeline("fused-build", &tree_bgl, &tree_mod, "build_tree");
-        let aggregate_pl = pipeline("fused-aggregate", &tree_bgl, &tree_mod, "aggregate");
-        let structure_pl = pipeline(
-            "fused-structure",
-            &struct_bgl,
-            &struct_mod,
-            "flatten_structure",
-        );
         let geometry_pl = pipeline("fused-geometry", &geom_bgl, &geom_mod, "flatten_geometry");
         let traverse_pl = pipeline("fused-traverse", &traverse_bgl, &traverse_mod, "main");
 
@@ -397,6 +331,8 @@ impl FusedCore {
             std::mem::size_of::<TraverseParams>() as u64,
         );
 
+        let par = ParallelKernels::new(&device);
+
         Ok(FusedCore {
             g,
             softening,
@@ -405,23 +341,17 @@ impl FusedCore {
             queue,
             reduce_pl,
             quantize_pl,
-            radix_pl,
             gather_pl,
-            build_pl,
-            aggregate_pl,
-            structure_pl,
             geometry_pl,
             traverse_pl,
             morton_bgl,
-            sort_bgl,
             gather_bgl,
-            tree_bgl,
-            struct_bgl,
             geom_bgl,
             traverse_bgl,
             n_params_buf,
             sort_params_bufs,
             traverse_params_buf,
+            par,
             res: None,
         })
     }
@@ -456,7 +386,7 @@ impl FusedCore {
         // resident stepper mutates it in place with its drift kernel, and reads it back on
         // snapshot — hence COPY_SRC). lanes: morton scratch. key_a/idx_a seeded (idx via a
         // wrapper); result of the 4-pass sort lands back in A. parent: NO_PARENT-seeded, then
-        // build_tree overwrites non-root slots. counter: cleared each call. accel: written by
+        // build_tree overwrites non-root slots. accel: written by
         // traverse, COPY_SRC for readback.
         let bodies = make("fused-bodies", f4(n), store | cdst | csrc);
         let bbox = make("fused-bbox", 32, store);
@@ -473,15 +403,20 @@ impl FusedCore {
         let readback = make("fused-readback", f4(n), cdst | wgpu::BufferUsages::MAP_READ);
 
         let children = make("fused-children", u1(2 * (n - 1)), store);
-        let counter = make("fused-counter", u1(n - 1), store | cdst);
+        let node_info = make("fused-node-info", u4(n - 1), store);
+        let block_hist = make(
+            "fused-block-hist",
+            u1((WG_PAR * sort_blocks(n)) as usize),
+            store,
+        );
+        let digit_base = make("fused-digit-base", u1(WG_PAR as usize), store);
 
         let parent = make("fused-parent", u1(total), store | cdst);
         let node_min = make("fused-node-min", f4(total), store);
         let node_max = make("fused-node-max", f4(total), store);
         let node_com = make("fused-node-com", f4(total), store);
         let slot_meta = make("fused-slot-meta", u4(total), store);
-        let size = make("fused-size", u1(total), store);
-        let stack = make("fused-stack", u1(total), store);
+        let slot = make("fused-slot", u1(total), store);
         let node_center = make("fused-node-center", f4(total), store);
         let node_half = make("fused-node-half", f4(total), store);
         let node_cm = make("fused-node-cm", f4(total), store);
@@ -508,9 +443,9 @@ impl FusedCore {
                 entry(4, &self.n_params_buf),
             ],
         );
-        // Pass p reads src, writes dst: even A→B, odd B→A. After NUM_PASSES (even) the result
+        // Pass p reads src, writes dst: even A→B, odd B→A. After SORT_PASSES (even) the result
         // (sorted codes + order) is back in key_a/idx_a.
-        let sort_bgs: [wgpu::BindGroup; NUM_PASSES as usize] = std::array::from_fn(|p| {
+        let sort_bgs: [wgpu::BindGroup; SORT_PASSES] = std::array::from_fn(|p| {
             let (src_k, src_i, dst_k, dst_i) = if p % 2 == 0 {
                 (&key_a, &idx_a, &key_b, &idx_b)
             } else {
@@ -518,13 +453,15 @@ impl FusedCore {
             };
             bind(
                 "fused-sort-bg",
-                &self.sort_bgl,
+                &self.par.sort_bgl,
                 &[
                     entry(0, &self.sort_params_bufs[p]),
                     entry(1, src_k),
                     entry(2, src_i),
                     entry(3, dst_k),
                     entry(4, dst_i),
+                    entry(5, &block_hist),
+                    entry(6, &digit_base),
                 ],
             )
         });
@@ -540,31 +477,41 @@ impl FusedCore {
         );
         let tree_bg = bind(
             "fused-tree-bg",
-            &self.tree_bgl,
+            &self.par.tree_bgl,
             &[
                 entry(0, &self.n_params_buf),
                 entry(1, &key_a), // sorted codes after the sort
+                entry(2, &children),
+                entry(3, &parent),
+                entry(4, &node_info),
+            ],
+        );
+        let agg_bg = bind(
+            "fused-agg-bg",
+            &self.par.agg_bgl,
+            &[
+                entry(0, &self.n_params_buf),
+                self.par.level_entry(),
                 entry(2, &sorted_leaf),
                 entry(3, &children),
-                entry(4, &parent),
+                entry(4, &node_info),
                 entry(5, &node_min),
                 entry(6, &node_max),
                 entry(7, &node_com),
-                entry(8, &counter),
             ],
         );
-        let struct_bg = bind(
-            "fused-struct-bg",
-            &self.struct_bgl,
+        let flat_bg = bind(
+            "fused-flat-bg",
+            &self.par.flat_bgl,
             &[
                 entry(0, &self.n_params_buf),
-                entry(1, &children),
-                entry(2, &parent),
-                entry(3, &idx_a), // order
-                entry(4, &slot_meta),
-                entry(5, &leaf_bodies),
-                entry(6, &size),
-                entry(7, &stack),
+                self.par.level_entry(),
+                entry(2, &children),
+                entry(3, &node_info),
+                entry(4, &idx_a), // order
+                entry(5, &slot),
+                entry(6, &slot_meta),
+                entry(7, &leaf_bodies),
             ],
         );
         let geom_bg = bind(
@@ -597,20 +544,20 @@ impl FusedCore {
         );
 
         // Store only the caller-touched buffers + the bind groups. The intermediates (bbox, lanes,
-        // key_a/b, idx_b, sorted_leaf, leaf_bodies, children, node_min/max/com, slot_meta, size,
-        // stack, node_center/half/cm) are dropped here but kept alive by the bind groups above.
+        // key_a/b, idx_b, block_hist, digit_base, sorted_leaf, leaf_bodies, children, node_info,
+        // node_min/max/com, slot, slot_meta, node_center/half/cm) are dropped here but kept alive by the bind groups above.
         self.res = Some(FusedResources {
             bodies,
             idx_a,
             parent,
-            counter,
             accel,
             readback,
             morton_bg,
             sort_bgs,
             gather_bg,
             tree_bg,
-            struct_bg,
+            agg_bg,
+            flat_bg,
             geom_bg,
             traverse_bg,
             capacity: n,
@@ -630,16 +577,8 @@ impl FusedCore {
                 _pad: [0; 3],
             }),
         );
-        for p in 0..NUM_PASSES as usize {
-            self.queue.write_buffer(
-                &self.sort_params_bufs[p],
-                0,
-                bytemuck::bytes_of(&SortParams {
-                    n: n as u32,
-                    shift: p as u32 * RADIX_BITS,
-                    _pad: [0; 2],
-                }),
-            );
+        for (buf, sp) in self.sort_params_bufs.iter().zip(sort_params(n)) {
+            self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&sp));
         }
         self.queue.write_buffer(
             &self.traverse_params_buf,
@@ -687,11 +626,9 @@ impl FusedCore {
             &res.morton_bg,
             wide(n),
         );
-        // Sort: NUM_PASSES single-invocation radix passes (ping-pong; result back in key_a/idx_a).
-        for bg in &res.sort_bgs[..NUM_PASSES as usize] {
-            pass(enc, "fused-radix", &self.radix_pl, bg, 1);
-        }
-        // Gather sorted leaves, build the Karras tree, aggregate (after zeroing the visit counter).
+        // Sort: four parallel stable radix passes (ping-pong; result back in key_a/idx_a).
+        self.par.encode_sort(enc, &res.sort_bgs, n);
+        // Gather sorted leaves, build the Karras tree, aggregate level by level (δ high → low).
         pass(
             enc,
             "fused-gather",
@@ -699,23 +636,10 @@ impl FusedCore {
             &res.gather_bg,
             wide(n),
         );
-        pass(
-            enc,
-            "fused-build",
-            &self.build_pl,
-            &res.tree_bg,
-            (n as u32 - 1).div_ceil(WG_WIDE),
-        );
-        enc.clear_buffer(&res.counter, 0, None);
-        pass(enc, "fused-aggregate", &self.aggregate_pl, &res.tree_bg, 1);
-        // Flatten: single-invocation DFS structure, then parallel geometry (→ traversal packing).
-        pass(
-            enc,
-            "fused-structure",
-            &self.structure_pl,
-            &res.struct_bg,
-            1,
-        );
+        self.par.encode_tree(enc, &res.tree_bg, n);
+        self.par.encode_aggregate(enc, &res.agg_bg, n);
+        // Flatten: DFS slots level by level (δ low → high), then parallel geometry.
+        self.par.encode_flatten(enc, &res.flat_bg, n);
         pass(
             enc,
             "fused-geometry",
